@@ -24,15 +24,27 @@ export interface BuildMetadataPromptOptions {
   styles: MetadataStyleSection[];
   after: string;
   trailing?: string;
+  hostInstructions?: string;
   workspaceGitService?: RepoRootResolver;
 }
 
 export async function buildMetadataPrompt(options: BuildMetadataPromptOptions): Promise<string> {
   const overrides = await readProjectMetadataOverrides(options);
-  const styleBlocks = options.styles.map((section) =>
-    renderStyleSection(section, overrides?.[section.configKey]?.instructions),
-  );
-  const head = [options.contract, ...styleBlocks, options.after].join("\n\n");
+  let hasProjectOverride = false;
+  const styleBlocks = options.styles.map((section) => {
+    const override = overrides?.[section.configKey]?.instructions;
+    if (isNonEmptyString(override)) {
+      hasProjectOverride = true;
+    }
+    return renderStyleSection(section, override);
+  });
+  const hostBlock = renderHostInstructions(options.hostInstructions, hasProjectOverride);
+  const head = [
+    options.contract,
+    ...styleBlocks,
+    ...(hostBlock ? [hostBlock] : []),
+    options.after,
+  ].join("\n\n");
   const prompt = options.trailing ? `${head}\n\n${options.trailing}` : head;
   return prompt.slice(0, 24_000);
 }
@@ -40,6 +52,19 @@ export async function buildMetadataPrompt(options: BuildMetadataPromptOptions): 
 function renderStyleSection(section: MetadataStyleSection, override: string | undefined): string {
   const body = isNonEmptyString(override) ? override.trim().slice(0, 2_000) : section.default;
   return section.label ? `${section.label}:\n${body}` : body;
+}
+
+function renderHostInstructions(
+  hostInstructions: string | undefined,
+  hasProjectOverride: boolean,
+): string | null {
+  if (!isNonEmptyString(hostInstructions)) {
+    return null;
+  }
+  const label = hasProjectOverride
+    ? "Additional host instructions (follow these too, unless the style above says otherwise)"
+    : "Additional instructions";
+  return `${label}:\n${hostInstructions.trim().slice(0, 2_000)}`;
 }
 
 async function readProjectMetadataOverrides(

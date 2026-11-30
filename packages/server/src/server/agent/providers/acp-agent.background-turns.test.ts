@@ -157,4 +157,51 @@ describe("Hermes ACP background turns", () => {
     await interrupt;
     expect(events.filter((event) => event.type === "turn_canceled")).toHaveLength(1);
   });
+
+  test("retiring a hung foreground interrupt also cancels a background turn started mid-grace", async () => {
+    const session = new ACPAgentSession(
+      { provider: "hermes", cwd: "/tmp" },
+      {
+        provider: "hermes",
+        logger: createTestLogger(),
+        defaultCommand: ["unused"],
+        defaultModes: [],
+        interruptGraceMs: 10,
+        interruptKillGraceMs: 10,
+        capabilities: {
+          supportsStreaming: true,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: true,
+          supportsMcpServers: true,
+          supportsReasoningStream: true,
+          supportsToolInvocations: true,
+        },
+      },
+    );
+    const internals = asInternals<{
+      sessionId: string;
+      agentCapabilities: AgentCapabilities;
+      activeForegroundTurnId: string | null;
+      connection: Pick<ClientSideConnection, "cancel">;
+    }>(session);
+    internals.sessionId = "owner";
+    internals.agentCapabilities = { _meta: { hermes: { backgroundTurns: 1 } } };
+    internals.activeForegroundTurnId = "foreground-1";
+    internals.connection = { cancel: vi.fn(async () => {}) };
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    const interrupt = session.interrupt();
+    await session.extNotification("_hermes/background_turn", {
+      sessionId: "owner",
+      turnId: "background-mid-grace",
+      status: "started",
+    });
+    await interrupt;
+
+    expect(
+      events.filter((event) => event.type === "turn_canceled").map((event) => event.turnId),
+    ).toEqual(["foreground-1", "background-mid-grace"]);
+    expect(await session.canStopRuntime()).toBe(true);
+  });
 });
