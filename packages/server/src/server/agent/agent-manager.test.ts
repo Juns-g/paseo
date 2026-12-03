@@ -13453,7 +13453,7 @@ test("idle runtime cleanup honors a provider veto and resumes the saved conversa
 });
 
 test.each([false, true])(
-  "resuming a collected runtime shows outside turns (durable=%s)",
+  "a collected runtime keeps its timeline until Reload agent reconciles outside turns (durable=%s)",
   async (durable) => {
     const workdir = mkdtempSync(join(tmpdir(), "agent-manager-outside-turns-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -13488,7 +13488,7 @@ test.each([false, true])(
       clients: { codex: client },
       registry: storage,
       logger,
-      durableTimelineStore: durable ? new RecordingTimelineStore() : undefined,
+      timeline: durable ? createStoredAgentTimeline(openTestTimelineDatabase()) : undefined,
     });
     const collect = runtimeCleanup(manager);
     const load = (id: string) =>
@@ -13502,39 +13502,41 @@ test.each([false, true])(
 
       const later = new Date(Date.now() + 61 * 60_000);
       expect((await collect({ now: later })).collected).toHaveLength(1);
-      // The provider replays nothing: the retained projection is all there is to show.
       await load(agent.id);
-      expect(manager.getTimeline(agent.id)).toEqual(seen);
+      expect(await manager.getTimeline(agent.id)).toEqual(seen);
 
       expect(
         (await collect({ now: new Date(later.getTime() + 61 * 60_000) })).collected,
       ).toHaveLength(1);
       transcript = [...seen, ...outside];
       await load(agent.id);
-      expect(manager.getTimeline(agent.id)).toEqual(transcript);
+      expect(await manager.getTimeline(agent.id)).toEqual(seen);
+      expect(await manager.reconcileProviderHistory(agent.id)).toEqual({ kind: "appended" });
+      expect(await manager.getTimeline(agent.id)).toEqual(transcript);
       await manager.flush();
       expect((await manager.getTimelineRows(agent.id)).map((row) => row.item)).toEqual(transcript);
 
-      // Keep both retained stores when a new replay fails after yielding its first row.
+      // A failed provider read must leave the retained history intact.
       await manager.closeAgent(agent.id);
       await storage.flush();
       failReplay = true;
-      await expect(load(agent.id)).rejects.toThrow("outside history interrupted");
-      const retained = [...transcript];
-      transcript = [];
-      failReplay = false;
       await load(agent.id);
+      await expect(manager.reconcileProviderHistory(agent.id)).rejects.toThrow(
+        "outside history interrupted",
+      );
+      const retained = [...transcript];
+      failReplay = false;
       await manager.flush();
-      expect(manager.getTimeline(agent.id)).toEqual(retained);
+      expect(await manager.getTimeline(agent.id)).toEqual(retained);
       expect((await manager.getTimelineRows(agent.id)).map((row) => row.item)).toEqual(retained);
 
-      // Another native close/open replays the same canonical history, without stacking copies.
-      transcript = retained;
+      // Repeating the reload with the same provider history must not duplicate turns.
       await manager.closeAgent(agent.id);
       await storage.flush();
       await load(agent.id);
+      expect(await manager.reconcileProviderHistory(agent.id)).toEqual({ kind: "unchanged" });
       await manager.flush();
-      expect(manager.getTimeline(agent.id)).toEqual(transcript);
+      expect(await manager.getTimeline(agent.id)).toEqual(transcript);
       expect((await manager.getTimelineRows(agent.id)).map((row) => row.item)).toEqual(transcript);
     } finally {
       await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id))).catch(

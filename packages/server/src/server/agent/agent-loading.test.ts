@@ -165,13 +165,14 @@ test("resuming a stored agent keeps its unread flag and its last-activity time",
     expect(manager.getAgent(agentId)?.attention.requiresAttention).toBe(true);
     expect(manager.getAgent(agentId)?.updatedAt.toISOString()).toBe(markedUnread);
 
-    await manager.hydrateTimelineFromProvider(agentId, { force: true, broadcast: true });
+    await manager.reconcileProviderHistory(agentId);
     await manager.flush();
     await storage.flush();
     expect(manager.getAgent(agentId)?.updatedAt.toISOString()).toBe(markedUnread);
     expect((await storage.get(agentId))?.updatedAt).toBe(markedUnread);
 
     await startAgentRun(manager, agentId, "new activity", logger);
+    expect((await manager.waitForAgentEvent(agentId)).status).toBe("idle");
     await manager.flush();
     await storage.flush();
     expect(manager.getAgent(agentId)?.updatedAt.getTime()).toBeGreaterThan(
