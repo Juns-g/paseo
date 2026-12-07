@@ -1,3 +1,5 @@
+import { aborted } from "node:util";
+import type { SideQuestionExchange } from "@getpaseo/protocol/messages";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
@@ -121,6 +123,7 @@ import {
   type CodexHistoryStatus,
   CodexThreadHistoryTooLargeError,
   readCodexThreadHistory,
+  readLatestCodexTurnId,
 } from "./codex/thread-history.js";
 import {
   materializeProviderImage,
@@ -3804,7 +3807,7 @@ interface ConsumedRootCompaction {
 
 export class CodexAppServerAgentSession implements AgentSession {
   readonly provider = CODEX_PROVIDER;
-  readonly capabilities = CODEX_APP_SERVER_CAPABILITIES;
+  readonly capabilities = { ...CODEX_APP_SERVER_CAPABILITIES, supportsSideQuestions: false };
   readonly persistenceUpdatedOnResume = true;
 
   private readonly logger: Logger;
@@ -3826,6 +3829,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   // in this app-server, so no other app-server can resume it and it is not reported.
   private savedThreadId: string | null = null;
   private currentTurnId: string | null = null;
+  private lastStartedTurn: { threadId: string | null; id: string } | null = null;
   private pendingForegroundTurnIdentification: {
     foregroundTurnId: string;
     promise: Promise<string | null>;
@@ -4070,6 +4074,10 @@ export class CodexAppServerAgentSession implements AgentSession {
 
     try {
       const userAgent = toObjectRecord(initialized)?.userAgent;
+      this.capabilities.supportsSideQuestions =
+        !this.ephemeral &&
+        typeof userAgent === "string" &&
+        codexVersionAtLeast(userAgent, [0, 172, 0]);
       this.threadRollbackAvailable = codexServerHasThreadRollback(userAgent);
       this.supportsUnadvertisedFlex =
         typeof userAgent === "string" &&
@@ -5671,6 +5679,7 @@ export class CodexAppServerAgentSession implements AgentSession {
             this.supportsInstructionSnapshots,
           );
           this.currentThreadId = threadId;
+          this.lastStartedTurn = null;
           // Codex writes a forked thread's rollout when it forks it, even before any turn.
           this.savedThreadId = threadId;
           this.cachedRuntimeInfo = null;
@@ -5691,6 +5700,50 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     // A failure after the switch leaves what the fork kept unreported; the resumed history shows it.
     return cut ?? { kind: "unreported" };
+  }
+
+  async askSideQuestion(question: string, history: SideQuestionExchange[], signal: AbortSignal) {
+    const client = this.client;
+    const threadId = this.currentThreadId;
+    if (!client || !threadId || !this.capabilities.supportsSideQuestions)
+      throw new Error("Codex side question requires a loaded root thread");
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(35_000)]);
+    const request = (method: string, params: unknown) =>
+      client.sideQuestionRequest(method, params, deadline);
+    const observed = this.lastStartedTurn;
+    const pending = this.pendingForegroundTurnIdentification;
+    const turnOrdinal = this.nextTurnOrdinal;
+    let expectedTurnId =
+      this.currentTurnId ?? (observed?.threadId === threadId ? observed.id : null);
+    if (pending)
+      expectedTurnId = (await Promise.race([pending.promise, aborted(deadline, pending)])) ?? null;
+    else if (!expectedTurnId)
+      expectedTurnId = (await readLatestCodexTurnId({ request }, threadId)) ?? null;
+    deadline.throwIfAborted();
+    if (
+      !expectedTurnId ||
+      this.client !== client ||
+      this.currentThreadId !== threadId ||
+      turnOrdinal !== this.nextTurnOrdinal ||
+      (!pending && this.lastStartedTurn !== observed)
+    )
+      throw new Error("Codex source turn changed");
+    const prompt = history.length
+      ? `Previous side questions and answers (JSON):\n${JSON.stringify(history)}\n\nCurrent question:\n${question}`
+      : question;
+    const raw = await request("thread/sample", {
+      threadId,
+      expectedTurnId,
+      allowInProgressTurn: true,
+      interruptOnCancel: false,
+      disableMcp: true,
+      prompt,
+    });
+    const { text, sourceTurnId } = z
+      .object({ text: z.string().nullable(), sourceTurnId: z.string() })
+      .parse(raw);
+    if (sourceTurnId !== expectedTurnId) throw new Error("Codex source turn changed");
+    return text === null ? null : { response: text, synthetic: false };
   }
 
   async interrupt(): Promise<void> {
@@ -5971,6 +6024,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       await client.dispose();
     }
     this.client = null;
+    this.lastStartedTurn = null;
   }
 
   async listCommands(): Promise<AgentSlashCommand[]> {
@@ -6333,6 +6387,11 @@ export class CodexAppServerAgentSession implements AgentSession {
   private pendingNotifications: Promise<void> = Promise.resolve();
 
   private handleNotification(method: string, params: unknown): Promise<void> {
+    if (method === "turn/started") {
+      const start = TurnStartedNotificationSchema.safeParse(params).data;
+      if (start && (start.threadId ?? this.currentThreadId) === this.currentThreadId)
+        this.lastStartedTurn = { threadId: this.currentThreadId, id: start.turn.id };
+    }
     // An image must exist before its event, and completion must follow that event.
     // Transport callbacks cannot await: the session owns their ordered drain.
     const next = this.pendingNotifications.then(() => {

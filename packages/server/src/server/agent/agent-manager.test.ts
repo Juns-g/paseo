@@ -24,6 +24,7 @@ import {
 import { AgentStorage, parseStoredAgentRecord } from "./agent-storage.js";
 import { AgentTimeline, createStoredAgentTimeline } from "./timeline/index.js";
 import { DeferredTimelineBackend, openTestTimelineDatabase } from "./timeline/testing.js";
+import { SideQuestions } from "./side-questions.js";
 import { AgentTurnStartCanceledError } from "./agent-sdk-types.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import {
@@ -80,6 +81,52 @@ import { V2Harness } from "./providers/opencode/test-utils/v2-harness.js";
 
 const DESKTOP_OPEN_AGENT_TAB_LABEL = getOpenAgentTabLabel("desktop-client");
 const MOBILE_OPEN_AGENT_TAB_LABEL = getOpenAgentTabLabel("mobile-client");
+
+test("side questions belong to a source, survive slow replies, and expire independently", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => vi.useRealTimers());
+  const jobs = new SideQuestions();
+  const owner = {};
+  const answer = deferred<{ response: string; synthetic: boolean }>();
+  const ask = vi.fn((_signal: AbortSignal) => answer.promise);
+  const id = jobs.start("agent", owner, ask);
+  expect(() => jobs.read("agent", {}, id, true)).toThrow("Unknown side question");
+  expect(() => jobs.read("other", owner, id)).toThrow("Unknown side question");
+  expect(() => jobs.start("agent", {}, ask)).toThrow("busy");
+  await vi.advanceTimersByTimeAsync(61_000);
+  expect(jobs.read("agent", owner, id).state).toBe("running");
+  answer.resolve({ response: "known context", synthetic: true });
+  await Promise.resolve();
+  expect(jobs.read("agent", owner, id, true)).toEqual({
+    state: "succeeded",
+    result: { response: "known context", synthetic: true },
+  });
+  expect(ask.mock.calls[0][0].aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(() => jobs.read("agent", owner, id)).toThrow("Unknown side question");
+});
+
+test.each(["cancelled", "timed_out", "disconnect"] as const)(
+  "a %s side question drops its late answer",
+  async (outcome) => {
+    vi.useFakeTimers();
+    onTestFinished(() => vi.useRealTimers());
+    const jobs = new SideQuestions();
+    const owner = {};
+    const answer = deferred<null>();
+    const ask = vi.fn((_signal: AbortSignal) => answer.promise);
+    const id = jobs.start("agent", owner, ask);
+    if (outcome === "cancelled") jobs.read("agent", owner, id, true);
+    if (outcome === "timed_out") await vi.advanceTimersByTimeAsync(300_000);
+    if (outcome === "disconnect") jobs.release(owner);
+    expect(ask.mock.calls[0][0].aborted).toBe(true);
+    answer.resolve(null);
+    await Promise.resolve();
+    if (outcome === "disconnect")
+      expect(() => jobs.read("agent", owner, id)).toThrow("Unknown side question");
+    else expect(jobs.read("agent", owner, id).state).toBe(outcome);
+  },
+);
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -13433,6 +13480,15 @@ test("idle runtime cleanup honors a provider veto and resumes the saved conversa
     safe = true;
     expect(await collect({ now })).toEqual({ collected: [], failures: [] });
     const later = new Date(now.getTime() + 61 * 60_000);
+    const owner = {};
+    const job = manager.sideQuestions.start(agent.id, owner, () => new Promise(() => {}));
+    expect(
+      manager
+        .getRuntimeCleanupCandidates()
+        .find((item) => item.agentId === agent.id)
+        ?.isEligible(),
+    ).toBe(false);
+    manager.sideQuestions.read(agent.id, owner, job, true);
     expect((await collect({ now: later })).collected).toEqual([
       { agentId: agent.id, provider: "codex", sessionId: agent.persistence?.sessionId },
     ]);

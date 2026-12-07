@@ -294,6 +294,72 @@ describe("Codex file-change approvals", () => {
   });
 });
 
+test("side questions reject a new turn that starts during an idle history lookup", async () => {
+  const session = createSession();
+  session.capabilities.supportsSideQuestions = true;
+  const seen = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const lookup = vi.fn(async (method: string) => {
+    if (method === "thread/read") {
+      seen.resolve();
+      await release.promise;
+      return { thread: { historyMode: "paginated" } };
+    }
+    if (method === "thread/turns/list") return { data: [{ id: "new-turn" }] };
+    throw new Error("unexpected RPC");
+  });
+  session.client = Object.assign(createStub<CodexClientLike>({}), { sideQuestionRequest: lookup });
+  const side = session.askSideQuestion!("question", [], new AbortController().signal);
+  await seen.promise;
+  const held = Promise.withResolvers<void>();
+  castInternals<{ pendingNotifications: Promise<void> }>(session).pendingNotifications =
+    held.promise;
+  const started = asInternals(session).handleNotification("turn/started", {
+    threadId: "test-thread",
+    turn: { id: "new-turn" },
+  });
+  release.resolve();
+  await expect(side).rejects.toThrow("source turn changed");
+  held.resolve();
+  await started;
+  expect(lookup.mock.calls.map(([method]) => method)).not.toContain("thread/sample");
+});
+
+test("side questions sample the live turn and inherit its model and effort", async () => {
+  const appServer = createFakeCodexAppServer({
+    initialize: () => ({ userAgent: "codex/0.172.0" }),
+    "thread/sample": () => ({ text: "answer", sourceTurnId: "native-A" }),
+  });
+  const session = new CodexAppServerAgentSession(
+    createConfig(),
+    null,
+    createTestLogger(),
+    async () => appServer.child,
+  );
+  try {
+    await session.startTurn("MAIN");
+    const answer = session.askSideQuestion("question", [], new AbortController().signal);
+    appServer.startsTurn({ threadId: "thread-1", turnId: "native-A" });
+    await expect(answer).resolves.toEqual({ response: "answer", synthetic: false });
+    expect(
+      appServer.requests().find((request) => request.method === "thread/sample")?.params,
+    ).toEqual({
+      threadId: "thread-1",
+      expectedTurnId: "native-A",
+      prompt: "question",
+      allowInProgressTurn: true,
+      interruptOnCancel: false,
+      disableMcp: true,
+    });
+    expect(appServer.requests().filter((request) => request.method === "turn/start")).toHaveLength(
+      1,
+    );
+    expect(appServer.requests().some((request) => request.method === "turn/interrupt")).toBe(false);
+  } finally {
+    await session.close();
+  }
+});
+
 describe("Codex active-turn steering admission", () => {
   test("steers an accepted turn whose native id arrives after startTurn returns", async () => {
     const appServer = createFakeCodexAppServer({

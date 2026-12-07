@@ -554,6 +554,7 @@ const AgentCapabilityFlagsSchema: z.ZodType<AgentCapabilityFlags> = z
     supportsMcpServers: z.boolean(),
     supportsReasoningStream: z.boolean(),
     supportsToolInvocations: z.boolean(),
+    supportsSideQuestions: z.boolean().optional(),
     // COMPAT(rewind): added in v0.1.X, drop when floor >= v0.1.X.
     supportsRewindConversation: z.boolean().optional().default(false),
     // COMPAT(rewind): added in v0.1.X, drop when floor >= v0.1.X.
@@ -2259,6 +2260,52 @@ export const ProviderSubagentListRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+const SideQuestionExchangeSchema = z.object({ question: z.string(), response: z.string() });
+export type SideQuestionExchange = z.infer<typeof SideQuestionExchangeSchema>;
+export const SideQuestionAnswerSchema = z.object({ response: z.string(), synthetic: z.boolean() });
+export type SideQuestionAnswer = z.infer<typeof SideQuestionAnswerSchema>;
+const SideQuestionSnapshotSchema = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("running"), startedAt: z.number() }),
+  z.object({ state: z.literal("succeeded"), result: SideQuestionAnswerSchema }),
+  z.object({
+    state: z.literal("failed"),
+    error: z.object({ code: z.string(), message: z.string() }),
+  }),
+  z.object({ state: z.literal("cancelled") }),
+  z.object({ state: z.literal("timed_out") }),
+]);
+export type SideQuestionSnapshot = z.infer<typeof SideQuestionSnapshotSchema>;
+
+const sideQuestionTarget = { agentId: z.string(), requestId: z.string() };
+const SideQuestionStartRequest = z.object({
+  type: z.literal("agent.side_question.start.request"),
+  ...sideQuestionTarget,
+  question: z.string().min(1).max(8192),
+  history: z.array(SideQuestionExchangeSchema).max(20).optional(),
+});
+const sideQuestionJob = { ...sideQuestionTarget, jobId: z.string() };
+const SideQuestionGetRequest = z.object({
+  type: z.literal("agent.side_question.get.request"),
+  ...sideQuestionJob,
+});
+const SideQuestionCancelRequest = z.object({
+  type: z.literal("agent.side_question.cancel.request"),
+  ...sideQuestionJob,
+});
+const SideQuestionStartResponse = z.object({
+  type: z.literal("agent.side_question.start.response"),
+  payload: z.object({ requestId: z.string(), jobId: z.string() }),
+});
+const sideQuestionState = z.object({ requestId: z.string(), snapshot: SideQuestionSnapshotSchema });
+const SideQuestionGetResponse = z.object({
+  type: z.literal("agent.side_question.get.response"),
+  payload: sideQuestionState,
+});
+const SideQuestionCancelResponse = z.object({
+  type: z.literal("agent.side_question.cancel.response"),
+  payload: sideQuestionState,
+});
+
 export const AgentBackgroundWorkListRequestMessageSchema = z.object({
   type: z.literal("agent.background_work.list.request"),
   agentId: z.string(),
@@ -3954,6 +4001,9 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentTimelineSearchRequestMessageSchema,
   AgentTimelineListPromptsRequestMessageSchema,
   ProviderSubagentListRequestMessageSchema,
+  SideQuestionStartRequest,
+  SideQuestionGetRequest,
+  SideQuestionCancelRequest,
   AgentBackgroundWorkListRequestMessageSchema,
   AgentBackgroundWorkStopRequestMessageSchema,
   AgentQueueSyncRequestMessageSchema,
@@ -4437,6 +4487,7 @@ export const ServerInfoStatusPayloadSchema = z
         agentBackgroundWork: z.boolean().optional(),
         // COMPAT(agentBackgroundWorkStop): added after v0.15.0, remove after 2027-05-03.
         agentBackgroundWorkStop: z.boolean().optional(),
+        agentSideQuestions: z.boolean().optional(),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain wire field.
         projectedSubagentTimeline: z.boolean().optional(),
         wholeTurnTimeline: z.boolean().optional(),
@@ -8304,6 +8355,9 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderSubagentListResponseMessageSchema,
   ProviderSubagentTimelineResponseMessageSchema,
   ProviderSubagentUpdateMessageSchema,
+  SideQuestionStartResponse,
+  SideQuestionGetResponse,
+  SideQuestionCancelResponse,
   AgentBackgroundWorkListResponseMessageSchema,
   AgentBackgroundWorkStopResponseMessageSchema,
   AgentBackgroundWorkUpdateMessageSchema,

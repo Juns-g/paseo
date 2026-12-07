@@ -161,6 +161,25 @@ export async function readCodexThreadHistory(
   };
 }
 
+export async function readLatestCodexTurnId(
+  client: CodexThreadHistoryClient,
+  threadId: string,
+): Promise<string | undefined> {
+  if ((await readCodexThreadHistoryMode(client, threadId)) === "legacy") {
+    const { thread } = CodexLegacyThreadReadSchema.parse(
+      await client.request("thread/read", { threadId, includeTurns: true }),
+    );
+    return thread.turns.at(-1)?.id;
+  }
+  const page = await client.request("thread/turns/list", {
+    threadId,
+    limit: 1,
+    sortDirection: "desc",
+    itemsView: "notLoaded",
+  });
+  return z.object({ data: z.array(z.object({ id: z.string() })) }).parse(page).data[0]?.id;
+}
+
 async function readLatestTurnStatus(
   client: CodexThreadHistoryClient,
   threadId: string,

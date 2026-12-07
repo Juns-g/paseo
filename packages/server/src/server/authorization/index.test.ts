@@ -150,6 +150,20 @@ describe("SessionAuthorization", () => {
     expect(() => parseDaemonPermissions(["hub.execution.*"])).toThrow("Invalid daemon permission");
   });
 
+  test.each(["start", "get", "cancel"] as const)(
+    "side question %s requires workspace.write",
+    (op) => {
+      const read = new SessionAuthorization(["workspace.read"]);
+      const write = new SessionAuthorization(["workspace.write"]);
+      const request = inboundMessage(`agent.side_question.${op}.request`);
+      const response = outboundMessage(`agent.side_question.${op}.response`);
+      expect(read.allowsInbound(request)).toBe(false);
+      expect(read.allowsOutbound(response)).toBe(false);
+      expect(write.allowsInbound(request)).toBe(true);
+      expect(write.allowsOutbound(response)).toBe(true);
+    },
+  );
+
   test("authorizes agent.queue operations with workspace.read, workspace.write, and hub.execute", () => {
     const readOnly = new SessionAuthorization(["workspace.read"]);
     expect(readOnly.allowsInbound(inboundMessage("agent.queue.sync.request"))).toBe(true);

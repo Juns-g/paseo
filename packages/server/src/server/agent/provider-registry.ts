@@ -484,6 +484,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     get openOptionsPatch() {
       return inner.openOptionsPatch;
     },
+    askSideQuestion: inner.askSideQuestion?.bind(inner),
     usageSession: inner.usageSession?.bind(inner),
     run: (prompt, options) => inner.run(prompt, options),
     startTurn: (prompt, options) => inner.startTurn(prompt, options),
