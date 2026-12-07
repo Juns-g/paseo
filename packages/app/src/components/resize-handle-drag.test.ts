@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { startResizeHandleDrag } from "@/components/resize-handle-drag";
+import {
+  resolveResizeHandleInteraction,
+  startResizeHandleDrag,
+} from "@/components/resize-handle-drag";
 
 interface FakeFrameScheduler {
   requestFrame(callback: () => void): number;
@@ -108,5 +111,16 @@ describe("startResizeHandleDrag", () => {
 
     expect(preview).toHaveBeenCalledOnce();
     expect(commit).toHaveBeenCalledOnce();
+  });
+});
+
+describe("resolveResizeHandleInteraction", () => {
+  it("uses DOM pointer events only on fine-pointer web targets, gesture pan on fine-pointer non-web targets, and touch grip on touch targets", () => {
+    expect(resolveResizeHandleInteraction({ finePointer: true, isWeb: true })).toBe("web-pointer");
+    expect(resolveResizeHandleInteraction({ finePointer: true, isWeb: false })).toBe(
+      "native-pointer",
+    );
+    expect(resolveResizeHandleInteraction({ finePointer: false, isWeb: false })).toBe("touch");
+    expect(resolveResizeHandleInteraction({ finePointer: false, isWeb: true })).toBe("touch");
   });
 });

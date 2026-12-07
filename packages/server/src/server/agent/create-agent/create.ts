@@ -530,7 +530,6 @@ function resolveChildAgentCwd(params: {
 interface CreateMcpWorktreeOptions {
   input: CreatePaseoWorktreeInput;
   createPaseoWorktree: CreatePaseoWorktreeWorkflowFn | undefined;
-  resolveDefaultBranch?: (repoRoot: string) => Promise<string>;
 }
 
 async function createMcpWorktree(
@@ -540,10 +539,7 @@ async function createMcpWorktree(
     if (!options.createPaseoWorktree) {
       throw new Error("Paseo worktree service is not configured");
     }
-    return await options.createPaseoWorktree(
-      options.input,
-      options.resolveDefaultBranch ? { resolveDefaultBranch: options.resolveDefaultBranch } : {},
-    );
+    return await options.createPaseoWorktree(options.input);
   } catch (error) {
     throw toWorktreeRequestError(error);
   }
@@ -579,7 +575,6 @@ async function resolveMcpCwd(params: {
   ) {
     throw new Error("baseBranch is required when creating a worktree");
   }
-  const baseBranch = worktree.baseBranch;
   const createdWorktree = await createMcpWorktree({
     input: {
       cwd: params.cwd,
@@ -587,6 +582,7 @@ async function resolveMcpCwd(params: {
       worktreeSlug: worktree.worktreeName,
       branchName: worktree.branchName,
       refName: worktree.refName,
+      baseBranch: worktree.baseBranch,
       action: worktree.action,
       githubPrNumber: worktree.githubPrNumber,
       firstAgentContext: { prompt: params.initialPrompt },
@@ -595,7 +591,6 @@ async function resolveMcpCwd(params: {
       worktreesRoot: dependencies.worktreesRoot,
     },
     createPaseoWorktree: dependencies.createPaseoWorktree,
-    resolveDefaultBranch: baseBranch ? async () => baseBranch : undefined,
   });
   return {
     resolvedCwd: createdWorktree.workspace.cwd,
