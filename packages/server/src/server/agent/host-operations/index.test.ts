@@ -157,6 +157,16 @@ test("a visible caller still creates agents on a host without background agents"
   expect(request).not.toHaveProperty("background");
 });
 
+test("a remote creation forwards the requested output schema", async () => {
+  const { client, socket } = await olderHost();
+  const outputSchema = { type: "object", required: ["answer"] };
+  const creating = resolverFor(client, visibleCodexCaller).use("srv_older", (host) =>
+    host.createAgent({ ...createArgs, outputSchema }, {}),
+  );
+  creating.catch(() => {});
+  expect(await socket.createRequest()).toMatchObject({ outputSchema });
+});
+
 test("a background caller's remote child asks the host to update instead of turning visible", async () => {
   const { client, socket } = await olderHost();
 

@@ -124,7 +124,9 @@ export function createFollowing(options: Options) {
       if (!outcome.workChanged) options.onTurnCompleted?.();
       const pendingWork = options.pendingWork();
       if (!pendingWork.length)
-        return reported ? { done: true } : { notice: { reason, result: outcome }, done: true };
+        return reported && !options.records.some((record) => record.outputSchema)
+          ? { done: true }
+          : { notice: { reason, result: outcome }, done: true };
       const wasFollowing = Boolean(since);
       if (!since) await follow();
       // Work that changed, a turn that already reported via send_agent_prompt, or a

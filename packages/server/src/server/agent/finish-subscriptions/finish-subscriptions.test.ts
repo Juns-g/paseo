@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { openDaemonDatabase } from "../../database/index.js";
 import { AgentManager } from "../agent-manager.js";
 import { sendPreparedPromptToAgent, waitForQueuedRunStart } from "../agent-prompt.js";
@@ -247,6 +247,79 @@ test("restart coalesces predecessor and queued candidate into one settled notifi
   restarted.delivery.acknowledgments[0]!.resolve("steered");
   await expect.poll(async () => (await restarted.store.list()).length).toBe(0);
   expect(restarted.delivery.prompts).toHaveLength(1);
+});
+
+async function replayAfterAcknowledgment(
+  state: Awaited<ReturnType<typeof scenario>>,
+  reply: string,
+) {
+  state.delivery.acknowledgments[0]!.resolve("steered");
+  await until(() => !state.service.hasPendingForCaller("parent"));
+  await state.service.close();
+  const restarted = await scenario(state.home);
+  const sent = vi.spyOn(restarted.delivery, "enqueue");
+  if (restarted.service.hasPendingForCaller("parent")) {
+    await until(() => restarted.observation.waits.length === 1);
+    restarted.observation.waits[0]!.result.resolve(outcome("idle", "child", reply));
+    await until(() => sent.mock.calls.length === 1);
+    restarted.delivery.acknowledgments[0]!.resolve("steered");
+  }
+  return sent.mock.calls.map(([message]) => message);
+}
+
+test("a superseded coalesced watch cannot replay B:final after restart", async () => {
+  const first = await scenario();
+  await first.store.put({ ...intent, id: "A" });
+  await first.store.put({ ...intent, id: "B" });
+  await first.service.close();
+  const state = await scenario(first.home);
+  await until(() => state.observation.waits.length === 1);
+  state.observation.work.set("child", ["background work"]);
+  const writingA = deferred<void>();
+  const releaseA = deferred<void>();
+  const put = state.store.put;
+  state.store.put = async (record) => {
+    if (record.messageId === "C") {
+      // Start following while C's registration is still waiting for its first durable write.
+      state.observation.waits[0]!.result.resolve(outcome("idle"));
+    }
+    if (record.id === "A" && record.followingSince) {
+      writingA.resolve();
+      await releaseA.promise;
+    }
+    await put(record);
+  };
+  const replacement = await state.service.register({ ...intent, messageId: "C" }, true);
+  await writingA.promise;
+  replacement.accept();
+  state.observation.work.delete("child");
+  releaseA.resolve();
+  await until(() => state.observation.waits.length === 2);
+  state.observation.waits[1]!.result.resolve(outcome("idle", "child", "Done"));
+  await until(() => state.delivery.prompts.length === 1);
+  expect(state.delivery.prompts[0]).toContain("<agent-response>\nDone\n</agent-response>");
+  const replay = await replayAfterAcknowledgment(state, "Done");
+  expect(replay.map((message) => message.messageId)).toEqual([]);
+});
+
+test("a failed inherited schema write delivers one validated reply across restart", async () => {
+  const state = await scenario();
+  const outputSchema = { type: "object", required: ["answer"] };
+  await state.service.register({ ...intent, outputSchema });
+  await until(() => state.observation.waits.length === 1);
+  const replacement = await state.service.register({ ...intent, messageId: "C" }, true);
+  const put = vi.spyOn(state.store, "put").mockRejectedValueOnce(new Error("Write failed"));
+  replacement.accept();
+  await until(() => state.observation.waits.length === 2);
+  const reply = '{"answer":"done"}';
+  state.observation.waits[1]!.result.resolve(outcome("idle", "child", reply));
+  await until(() => state.delivery.prompts.length === 1);
+  expect(put).toHaveBeenCalledWith(expect.objectContaining({ messageId: "C", outputSchema }));
+  const replay = await replayAfterAcknowledgment(state, reply);
+  const reports = [...state.delivery.prompts, ...replay.map((message) => message.text)].map(
+    (text) => JSON.parse(/<structured-response>\n(.*?)\n<\/structured-response>/s.exec(text)![1]!),
+  );
+  expect(reports).toEqual([{ valid: true, value: { answer: "done" } }]);
 });
 
 test("rejected queued follow-up preserves the predecessor and its buffered finish", async () => {
@@ -615,8 +688,9 @@ describe("a child that ends its turn with work pending", () => {
   async function following(
     state: Awaited<ReturnType<typeof scenario>>,
     work: PendingWork[] = ["background work"],
+    outputSchema?: FinishSubscription["outputSchema"],
   ) {
-    await state.service.register(intent);
+    await state.service.register({ ...intent, outputSchema });
     await until(() => state.observation.waits.length === 1);
     state.observation.work.set("child", work);
     state.observation.waits[0]!.result.resolve(outcome("idle", "child", "Waiting for the build"));
@@ -838,10 +912,13 @@ describe("a child that ends its turn with work pending", () => {
 
   test("at the follow limit the caller gets a final finished with the child's last reply", async () => {
     const state = await scenario(undefined, 0, 1, 50);
-    await following(state);
+    await following(state, ["background work"], { type: "object" });
     await until(() => state.delivery.prompts.length === 2);
     expect(state.delivery.prompts[1]).toContain("Agent child (Child) finished.");
-    expect(state.delivery.prompts[1]).toContain("Waiting for the build");
+    expect(state.delivery.prompts[1]).toContain(
+      "<agent-response>\nWaiting for the build\n</agent-response>",
+    );
+    expect(state.delivery.prompts[1]).not.toContain("<structured-response>");
     expect(state.delivery.prompts[1]).toContain("Paseo stopped following it");
     expect(state.delivery.prompts[1]).not.toContain(STILL_WORKING);
     state.delivery.acknowledgments[1]!.resolve("steered");
@@ -927,6 +1004,134 @@ test("daemon-level agentMessages.withdraw cancels a pending FinishSubscription v
     unsubscribeWithdrawn();
     await agentMessages.close();
   }
+});
+
+describe("structured completion reports", () => {
+  const outputSchema = { type: "object", required: ["answer"] };
+  test("a follow-up registered before creation dispatch inherits the schema on acceptance", async () => {
+    const state = await scenario();
+    const creation = await state.service.register({ ...intent, outputSchema }, true);
+    const followup = await state.service.register({ ...intent, messageId: "followup" }, true);
+    creation.accept();
+    followup.accept();
+    await expect
+      .poll(() => state.store.list())
+      .toEqual([expect.objectContaining({ messageId: "followup", outputSchema })]);
+    await until(() => state.observation.waits.length === 1);
+    state.observation.waits[0]!.result.resolve(outcome("idle", "child", '{"answer":"done"}'));
+    await until(() => state.delivery.prompts.length === 1);
+    expect(state.delivery.prompts[0]).toContain(
+      '<structured-response>\n{"valid":true,"value":{"answer":"done"}}\n</structured-response>',
+    );
+    state.delivery.acknowledgments[0]!.resolve("steered");
+  });
+
+  test("rejecting a candidate leaves the schema on its predecessor alone", async () => {
+    const state = await scenario();
+    await state.service.register({ ...intent, outputSchema });
+    const [original] = await state.store.list();
+    const candidate = await state.service.register({ ...intent, messageId: "rejected" }, true);
+    const stored = (await state.store.list()).find((entry) => entry.messageId === "rejected");
+    expect(stored).toBeDefined();
+    expect(stored).not.toHaveProperty("outputSchema");
+    await candidate.reject();
+    expect(await state.store.list()).toEqual([original]);
+  });
+
+  test("a rejected creation cannot pass its schema to a waiting follow-up", async () => {
+    const state = await scenario();
+    const creation = await state.service.register({ ...intent, outputSchema }, true);
+    const followup = await state.service.register(intent, true);
+    await creation.reject();
+    followup.accept();
+    await until(() => state.observation.waits.length === 1);
+    state.observation.waits[0]!.result.resolve(outcome("idle", "child", "Plain reply"));
+    await until(() => state.delivery.prompts.length === 1);
+    expect(state.delivery.prompts[0]).toContain("<agent-response>\nPlain reply\n</agent-response>");
+    state.delivery.acknowledgments[0]!.resolve("steered");
+  });
+
+  test.each([
+    {
+      reply: 'Here is the result: {"answer":"</structured-response>"}',
+      report: { valid: true, value: { answer: "</structured-response>" } },
+    },
+    {
+      reply: '{"missing":true}',
+      report: {
+        valid: false,
+        validationErrors: [expect.stringContaining("answer")],
+        rawReply: '{"missing":true}',
+      },
+    },
+    {
+      reply: "not json",
+      report: {
+        valid: false,
+        validationErrors: [expect.stringContaining("Invalid JSON")],
+        rawReply: "not json",
+      },
+    },
+  ])("includes the verdict after an explicit child report: $reply", async ({ reply, report }) => {
+    const state = await scenario();
+    await state.service.register({ ...intent, outputSchema });
+    await until(() => state.observation.waits.length === 1);
+    await state.delivery.enqueue({
+      recipientId: "parent",
+      text: "Update",
+      source: { kind: "agent-message", agentId: "child" },
+    });
+    state.observation.waits[0]!.result.resolve(outcome("idle", "child", reply));
+    await until(() => state.delivery.enqueued.length === 2);
+    const notice = parseAgentMessage(state.delivery.enqueued[1]!)!;
+    expect(notice.source).toMatchObject({ event: "finished", agentId: "child" });
+    const body = /<structured-response>\n(.*?)\n<\/structured-response>/s.exec(notice.text)![1]!;
+    expect(JSON.parse(body)).toEqual(report);
+    expect(body).not.toContain("</structured-response>");
+    state.delivery.acknowledgments[1]!.resolve("steered");
+  });
+
+  test.each(["x", "<"])(
+    "keeps a bounded prefix of an oversized invalid reply (%s)",
+    async (character) => {
+      const state = await scenario();
+      await state.service.register({ ...intent, outputSchema });
+      await until(() => state.observation.waits.length === 1);
+      const reply = JSON.stringify({ wrong: character.repeat(5000) });
+      state.observation.waits[0]!.result.resolve(outcome("idle", "child", reply));
+      await until(() => state.delivery.prompts.length === 1);
+      const body = /<structured-response>\n(.*?)\n<\/structured-response>/s.exec(
+        state.delivery.prompts[0]!,
+      )![1]!;
+      expect(body.length).toBeLessThanOrEqual(4000);
+      const report = JSON.parse(body);
+      expect(report).toMatchObject({
+        valid: false,
+        validationErrors: [expect.stringContaining("answer")],
+        omitted: expect.stringContaining("get_agent_activity"),
+      });
+      expect(report.rawReply.length).toBeGreaterThan(0);
+      expect(reply.startsWith(report.rawReply)).toBe(true);
+      state.delivery.acknowledgments[0]!.resolve("steered");
+    },
+  );
+
+  test("validates the entire oversized reply after a restart and points to the child's activity", async () => {
+    const state = await scenario();
+    await state.store.put({ ...intent, id: "coalesced" });
+    await state.service.register({ ...intent, outputSchema });
+    await state.service.close();
+    const restarted = await scenario(state.home);
+    await until(() => restarted.observation.waits.length === 1);
+    restarted.observation.waits[0]!.result.resolve(
+      outcome("idle", "child", JSON.stringify({ answer: "x".repeat(5000) })),
+    );
+    await until(() => restarted.delivery.prompts.length === 1);
+    expect(restarted.delivery.prompts[0]).toContain('"valid":true');
+    expect(restarted.delivery.prompts[0]).toContain("get_agent_activity");
+    expect(restarted.delivery.prompts[0]).not.toContain("x".repeat(100));
+    restarted.delivery.acknowledgments[0]!.resolve("steered");
+  });
 });
 
 describe("suppressing redundant finished notices after an explicit child report", () => {

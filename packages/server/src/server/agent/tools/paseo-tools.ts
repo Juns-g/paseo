@@ -11,6 +11,11 @@ import {
   type HostOperations,
   type ToolHosts,
 } from "../host-operations/index.js";
+import {
+  buildStructuredAgentResponsePrompt,
+  isObjectSchemaNode,
+  type JsonSchema,
+} from "../agent-response-loop.js";
 import { AgentDirectory } from "../directory.js";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
@@ -751,7 +756,7 @@ function createToolCatalog(
   async function registerRemoteCreation(
     name: string,
     destination: string | undefined,
-    input: Record<string, unknown>,
+    input: { notifyOnFinish?: boolean; outputSchema?: JsonSchema },
     response: PaseoToolResult,
   ): Promise<void> {
     if (
@@ -768,6 +773,7 @@ function createToolCatalog(
       callerAgentId,
       serverId: destination,
       requireParentOwnership: true,
+      ...(input.outputSchema && { outputSchema: input.outputSchema }),
     });
   }
   const localHostOperations = new Map<string, HostOperation>();
@@ -887,6 +893,35 @@ function createToolCatalog(
             structuredContent: failure,
           };
         }
+      };
+    }
+    if (name === "create_agent") {
+      const create = handler;
+      handler = async (input, context) => {
+        if (!input.outputSchema) return create(input, context);
+        if (Object.hasOwn(input.outputSchema, "$async")) {
+          throw new PaseoToolInputError("outputSchema must be synchronous; $async is unsupported.");
+        }
+        const { type } = input.outputSchema;
+        if (!isObjectSchemaNode(type === undefined ? input.outputSchema : { type })) {
+          throw new PaseoToolInputError("Invalid outputSchema: a root object schema is required.");
+        }
+        let initialPrompt: string;
+        try {
+          initialPrompt = buildStructuredAgentResponsePrompt({
+            prompt: input.initialPrompt,
+            schema: input.outputSchema,
+          });
+        } catch (error) {
+          throw new PaseoToolInputError(
+            `Invalid outputSchema: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        if (callerAgentId && input.notifyOnFinish !== false) {
+          initialPrompt +=
+            "\nYour final reply is delivered automatically. You do not need to call send_agent_prompt to report it.";
+        }
+        return create({ ...input, initialPrompt }, context);
       };
     }
     tools.set(name, {
@@ -1294,6 +1329,12 @@ function createToolCatalog(
       .describe("Create a new workspace for the agent."),
   ]);
   const commonCreateAgentFields = {
+    outputSchema: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe(
+        "Root object JSON Schema for the child's final reply. With finish notifications enabled, the final notice includes the validation result.",
+      ),
     title: z
       .string()
       .trim()
@@ -1784,6 +1825,7 @@ function createToolCatalog(
           provider: parsedArgs.provider,
           title: parsedArgs.title,
           initialPrompt: parsedArgs.initialPrompt,
+          outputSchema: parsedArgs.outputSchema,
           config: createConfig,
           cwd: resolvedArgs.cwd,
           workspaceId: resolvedArgs.workspaceId,

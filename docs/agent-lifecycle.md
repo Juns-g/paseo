@@ -242,8 +242,10 @@ Every turn end reports `finished` at once, unless the child already sent an agen
 caller during that turn and started no further tool work afterwards. In that case the child's
 message already delivered its reply, so the redundant `finished` notice is skipped: a settled watch
 ends silently, and a watch with pending work keeps following silently until a later turn starts or
-the work drains. Starting another non-reporting tool call or a new turn clears that mark (plain text output after the
-message does not), and errors, permission requests, cancellations, and closes are never suppressed. When work is still
+the work drains. If the caller requested an `outputSchema` at creation, it still receives the final
+validation result when the child settles, even after an explicit report. Starting another
+non-reporting tool call or a new turn clears that mark (plain text output after the message does
+not), and errors, permission requests, cancellations, and closes are never suppressed. When work is still
 pending on an unreported turn end, the notice names it and the subscription follows the child: each
 later turn end reports `finished` again, except that a turn started only by finish notices while
 already following keeps following without another interim notice; the child settling with nothing

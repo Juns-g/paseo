@@ -79,6 +79,7 @@ export interface CreateAgentFromSessionInput {
 
 export interface CreateAgentFromMcpInput {
   kind: "mcp";
+  outputSchema?: Record<string, unknown>;
   provider: string;
   title: string;
   initialPrompt?: string;
@@ -205,6 +206,7 @@ export async function createAgentCommand(
             childAgentId: snapshot.id,
             callerAgentId: input.callerAgentId,
             requireParentOwnership: !(input.detached ?? false),
+            ...(input.outputSchema && { outputSchema: input.outputSchema }),
           },
           true,
         )
@@ -368,6 +370,7 @@ async function resolveMcpCreateAgent(
       env: input.env,
     },
     prompt: trimmedPrompt ? trimmedPrompt : undefined,
+    runOptions: input.outputSchema ? { outputSchema: input.outputSchema } : undefined,
     source: input.callerAgentId
       ? { kind: "agent-message", agentId: input.callerAgentId }
       : undefined,

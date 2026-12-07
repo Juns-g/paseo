@@ -1,3 +1,4 @@
+import { validateStructuredAgentResponse, type JsonSchema } from "../../agent-response-loop.js";
 import type { AgentPermissionRequest } from "../../agent-sdk-types.js";
 import type { PendingWork } from "../index.js";
 export type FinishNotificationReason =
@@ -36,11 +37,45 @@ interface FinishNotificationBodyInput {
   title: string;
   reason: FinishNotificationReason;
   lastAssistantMessage: string | null;
+  outputSchema?: JsonSchema;
   permissionRequest?: AgentPermissionRequest;
   /** The turn ended with this work pending; the subscription stays. */
   pendingWork?: readonly PendingWork[];
   /** The follow limit ended the subscription while the child still had pending work. */
   followLimit?: true;
+}
+
+function encodeReport(report: object): string {
+  return JSON.stringify(report).replaceAll("<", "\\u003c");
+}
+
+function formatStructuredResponse(reply: string, schema: JsonSchema): string {
+  const validated = validateStructuredAgentResponse(reply, schema);
+  const report = validated.ok
+    ? { valid: true, value: validated.value }
+    : { valid: false, validationErrors: validated.errors, rawReply: reply };
+  let body = encodeReport(report);
+  if (body.length > FINISH_NOTIFICATION_MESSAGE_LIMIT) {
+    const omitted =
+      "Use get_agent_activity with the child agent ID and server ID above for the full reply.";
+    if (validated.ok) {
+      body = encodeReport({ valid: true, omitted });
+    } else {
+      const excerpt = {
+        valid: false,
+        validationErrors: [validated.errors[0]?.slice(0, 300)],
+        rawReply: reply.slice(0, 3000),
+        omitted,
+      };
+      body = encodeReport(excerpt);
+      // Escaping control characters or markup can make the encoded excerpt larger than its text.
+      while (body.length > FINISH_NOTIFICATION_MESSAGE_LIMIT) {
+        excerpt.rawReply = excerpt.rawReply.slice(0, Math.floor(excerpt.rawReply.length / 2));
+        body = encodeReport(excerpt);
+      }
+    }
+  }
+  return `<structured-response>\n${body}\n</structured-response>`;
 }
 
 export function formatFinishNotificationBody(params: FinishNotificationBodyInput): string {
@@ -76,6 +111,15 @@ export function formatFinishNotificationBody(params: FinishNotificationBodyInput
         2,
       )}\n</permission-request>`,
     );
+  }
+  if (
+    params.outputSchema &&
+    params.reason === "finished" &&
+    !params.pendingWork?.length &&
+    !params.followLimit
+  ) {
+    sections.push(formatStructuredResponse(params.lastAssistantMessage ?? "", params.outputSchema));
+    return sections.join("\n\n");
   }
   let lastAssistantMessage = params.lastAssistantMessage?.trim();
   if (lastAssistantMessage) {

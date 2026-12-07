@@ -10,6 +10,14 @@ export interface StructuredGenerationLogger {
 
 export type JsonSchema = Record<string, unknown>;
 
+export function isObjectSchemaNode({ type, properties }: JsonSchema): boolean {
+  return (
+    (properties !== null && typeof properties === "object" && !Array.isArray(properties)) ||
+    type === "object" ||
+    (Array.isArray(type) && type.includes("object"))
+  );
+}
+
 export type AgentCaller = (prompt: string) => Promise<string>;
 
 export class StructuredAgentResponseError extends Error {
@@ -329,6 +337,24 @@ function extractFirstJsonSnippet(text: string): string | null {
   return null;
 }
 
+function parseStructuredResponse<T>(
+  response: string,
+  validator: SchemaValidator<T>,
+): ReturnType<SchemaValidator<T>["validate"]> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(extractJsonFromMarkdown(response));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { ok: false, errors: [`Invalid JSON: ${message}`] };
+  }
+  return validator.validate(parsed);
+}
+
+export function validateStructuredAgentResponse(response: string, schema: JsonSchema) {
+  return parseStructuredResponse(response, buildJsonSchemaValidator(schema));
+}
+
 export async function getStructuredAgentResponse<T>(
   options: StructuredAgentResponseOptions<T>,
 ): Promise<T> {
@@ -343,22 +369,7 @@ export async function getStructuredAgentResponse<T>(
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     const response = await caller(attemptPrompt);
     lastResponse = response;
-    const jsonText = extractJsonFromMarkdown(response);
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(jsonText);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      lastErrors = [`Invalid JSON: ${message}`];
-      if (attempt === maxRetries) {
-        break;
-      }
-      attemptPrompt = buildRetryPrompt(basePrompt, lastErrors);
-      continue;
-    }
-
-    const validation = validator.validate(parsed);
+    const validation = parseStructuredResponse(response, validator);
     if (validation.ok) {
       return validation.value;
     }
