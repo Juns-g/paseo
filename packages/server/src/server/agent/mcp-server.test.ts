@@ -1675,6 +1675,64 @@ describe("create_agent MCP tool", () => {
     expect(ok.success).toBe(true);
   });
 
+  it("validates an output schema before creation and forwards it with the structured prompt", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.createAgent.mockResolvedValue({
+      id: "schema-child",
+      provider: "claude",
+      cwd: existingCwd,
+      lifecycle: "idle",
+      currentModeId: null,
+      availableModes: [],
+      config: {},
+    } as ManagedAgent);
+    const ensureWorkspace = vi.fn(ensureWorkspaceForCreate);
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      ensureWorkspaceForCreate: ensureWorkspace,
+      logger,
+    });
+    const tool = registeredTool(server, "create_agent");
+    const input = { title: "Report", provider: "claude/haiku", initialPrompt: "Summarize" };
+    expect((await tool.inputSchema.safeParseAsync({ ...input, outputSchema: [] })).success).toBe(
+      false,
+    );
+    await expect(
+      invokeToolWithParsedInput(tool, {
+        ...input,
+        outputSchema: { type: "object", required: "answer" },
+      }),
+    ).rejects.toThrow(/Invalid outputSchema:.*required/);
+    await expect(
+      invokeToolWithParsedInput(tool, { ...input, outputSchema: { type: "array" } }),
+    ).rejects.toThrow(/outputSchema: a root object schema is required/);
+    for (const type of ["array", ["array", "null"]]) {
+      await expect(
+        invokeToolWithParsedInput(tool, { ...input, outputSchema: { type, properties: {} } }),
+      ).rejects.toThrow(/outputSchema: a root object schema is required/);
+    }
+    await expect(
+      invokeToolWithParsedInput(tool, { ...input, outputSchema: { $async: true, type: "string" } }),
+    ).rejects.toThrow(/outputSchema.*\$async/);
+    expect(ensureWorkspace).not.toHaveBeenCalled();
+    expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
+
+    const outputSchema = { properties: { answer: { type: "string" } }, required: ["answer"] };
+    await invokeToolWithParsedInput(tool, { ...input, outputSchema });
+    expect(spies.agentManager.streamAgent).toHaveBeenCalledWith(
+      "schema-child",
+      expect.stringContaining("Summarize\n\nYou must respond with JSON only"),
+      expect.objectContaining({ outputSchema }),
+      expect.anything(),
+    );
+    expect(spies.agentManager.streamAgent.mock.calls[0]?.[1]).toContain(
+      JSON.stringify(outputSchema, null, 2),
+    );
+    await invokeToolWithParsedInput(tool, { ...input, outputSchema: { type: ["object", "null"] } });
+  });
+
   it("requires initialPrompt", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const server = await createAgentMcpServer({
@@ -3289,6 +3347,80 @@ describe("create_agent MCP tool", () => {
       await removeAgentStateDir(agentManager, storage, workdir);
     }
   });
+
+  it.each(["steer", "queue"] as const)(
+    "retains the creation schema through a %s until the child reports",
+    async (activeTurnBehavior) => {
+      const workdir = await mkdtemp(join(tmpdir(), "mcp-structured-followup-"));
+      const storage = new AgentStorage(join(workdir, "agents"), logger);
+      const parentClient = new HeldTurnAgentClient("claude", false);
+      const childClient = new HeldTurnAgentClient("codex", true, { steerResult: "accepted" });
+      const agentManager = new AgentManager({
+        clients: { claude: parentClient, codex: childClient },
+        registry: storage,
+        logger,
+      });
+      try {
+        const parent = await agentManager.createAgent(
+          { provider: "claude", cwd: existingCwd, modeId: "bypassPermissions" },
+          undefined,
+          { workspaceId: "wks_parent" },
+        );
+        const server = await createAgentMcpServer({
+          agentManager,
+          agentStorage: storage,
+          callerAgentId: parent.id,
+          providerSnapshotManager: createOpenCodeManager().manager,
+          logger,
+        });
+        const outputSchema = { type: "object", required: ["answer"] };
+        const created = await invokeToolWithParsedInput(registeredTool(server, "create_agent"), {
+          title: "Child",
+          provider: "codex/gpt-5.4",
+          initialPrompt: "Report",
+          outputSchema,
+        });
+        const agentId = z.string().parse(created.structuredContent.agentId);
+        const send = registeredTool(server, "send_agent_prompt");
+        const session = childClient.sessions[0]!;
+        const followup = await invokeToolWithParsedInput(
+          send,
+          {
+            agentId,
+            prompt: "Update the answer",
+            activeTurnBehavior,
+          },
+          false,
+        );
+        if (activeTurnBehavior === "queue") session.finishTurn("Draft");
+        await serverDeliveries.get(server)!.waitForDispatch(agentId, new AbortController().signal);
+        expect(session.steeredPrompts).toHaveLength(activeTurnBehavior === "steer" ? 1 : 0);
+        expect([...serverSubscriptionRecords.get(server)!.values()]).toContainEqual(
+          expect.objectContaining({
+            messageId: followup.structuredContent.messageId,
+            outputSchema,
+          }),
+        );
+        session.finishTurn('{"answer":"updated"}');
+        const notices = parentClient.sessions[0]!.prompts;
+        await vi.waitFor(() =>
+          expect(notices.at(-1)).toContain(
+            '<structured-response>\n{"valid":true,"value":{"answer":"updated"}}\n</structured-response>',
+          ),
+        );
+
+        await invokeToolWithParsedInput(send, { agentId, prompt: "New task" });
+        session.finishTurn("Independent reply");
+        await vi.waitFor(() =>
+          expect(notices.at(-1)).toContain(
+            "<agent-response>\nIndependent reply\n</agent-response>",
+          ),
+        );
+      } finally {
+        await removeAgentStateDir(agentManager, storage, workdir);
+      }
+    },
+  );
 
   it("creates detached caller agents without a parent label", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();

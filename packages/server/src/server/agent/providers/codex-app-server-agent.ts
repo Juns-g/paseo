@@ -161,6 +161,7 @@ import {
   type CodexProviderOptions,
 } from "./codex/options.js";
 import { PASEO_MCP_SERVER_NAME } from "../runtime-mcp-config.js";
+import { isObjectSchemaNode } from "../agent-response-loop.js";
 
 function assertChildWithPipes(
   child: ChildProcess,
@@ -461,15 +462,6 @@ function normalizeCodexModelLabel(displayName: string): string {
 
 function isSchemaRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isObjectSchemaNode(schema: Record<string, unknown>): boolean {
-  const type = schema.type;
-  return (
-    isSchemaRecord(schema.properties) ||
-    type === "object" ||
-    (Array.isArray(type) && type.includes("object"))
-  );
 }
 
 // Keywords whose value maps names to schemas.

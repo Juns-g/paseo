@@ -26,6 +26,7 @@ export interface FinishSubscription {
   callerAgentId: string;
   childAgentId: string;
   serverId?: string;
+  outputSchema?: Record<string, unknown>;
   /** Creation subscriptions stop reporting after the child is detached. */
   requireParentOwnership?: boolean;
   /**
@@ -199,6 +200,10 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     // Only IDs captured by this observer are eligible; newer registrations survive.
     for (const record of watch.records) await deps.store.remove(record.id);
   }
+  async function putIfCurrent(watch: Watch, group: Set<Watch>, record: FinishSubscription) {
+    if (group.has(watch) && watch.records.some((current) => current.id === record.id))
+      await deps.store.put(record);
+  }
   /** A watch that supersedes its group's older ones once its prompt is dispatched. */
   function attachPending(record: FinishSubscription): FinishRegistration {
     const predecessors = [...(watches.get(key(record)) ?? [])];
@@ -206,11 +211,25 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     const group = watches.get(key(record))!;
     return {
       accept() {
-        if (!watch.pending || closed) return;
+        if (!watch.pending || !group.has(watch) || closed) return;
         watch.pending = false;
+        const inheritedSchema =
+          !record.outputSchema &&
+          predecessors
+            .filter((prior) => group.has(prior) && !prior.pending && !prior.finishing)
+            .flatMap((prior) => prior.records)
+            .find((intent) => intent.outputSchema)?.outputSchema;
+        if (inheritedSchema) record.outputSchema = inheritedSchema;
         for (const prior of predecessors) stop(prior, group);
         watch.decide(true);
         void serialize(async () => {
+          if (inheritedSchema)
+            await putIfCurrent(watch, group, record).catch((err) =>
+              deps.logger.error(
+                { err, subscription: record.id },
+                "Failed to persist inherited output schema",
+              ),
+            );
           for (const prior of predecessors) await remove(prior);
         }).catch((error) =>
           deps.logger.error({ err: error }, "Failed to remove superseded finish subscriptions"),
@@ -325,6 +344,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
         // Naming the notice after the outcome makes that the same message.
         messageId: noticeId(record, notice, request?.id),
         text: formatFinishNotificationBody({
+          outputSchema: record.outputSchema,
           childAgentId: record.childAgentId,
           serverId: record.serverId ?? deps.serverId,
           title,
@@ -409,13 +429,14 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     if (!(await watch.decision) || signal.aborted) return;
     const record = {
       ...watch.records[0]!,
+      outputSchema: watch.records.find((intent) => intent.outputSchema)?.outputSchema,
       requireParentOwnership: watch.records.every(
         (intent) => intent.requireParentOwnership === true,
       ),
     };
     const following = createFollowing({
       records: watch.records,
-      store: deps.store,
+      store: { put: (intent) => serialize(() => putIfCurrent(watch, group, intent)) },
       limitMs: deps.followLimitMs ?? DEFAULT_FOLLOW_LIMIT_MS,
       pendingWork: () => pendingWork(record, watch),
       isTurnRunning: () => deps.isTurnRunning?.(record) ?? false,
@@ -455,7 +476,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       }
     }
     async function end(notified: boolean): Promise<true> {
-      await remove(watch);
+      await serialize(() => remove(watch));
       stop(watch, group);
       if (!notified) recheckCallerOf(watch);
       else if (watch.recheckOnStop?.size) {

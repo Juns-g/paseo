@@ -190,6 +190,7 @@ const remoteCreate = z
     provider: z.string().min(1),
     title: z.string().trim().min(1).max(60),
     initialPrompt: z.string().min(1),
+    outputSchema: z.record(z.string(), z.unknown()).optional(),
     workspaceId: z.string().min(1),
     labels: z.record(z.string(), z.string()).optional(),
     notifyOnFinish: z.boolean().optional(),
@@ -273,6 +274,7 @@ export function createHostResolver(input: {
               ...(inheritAgentBackground(parsed.background, caller) ? { background: true } : {}),
               labels,
               initialPrompt: parsed.initialPrompt,
+              outputSchema: parsed.outputSchema,
               idempotencyKey: parsed.idempotencyKey,
             });
             return result({
