@@ -60,6 +60,23 @@ if (first.status === "idle") {
 
 Use `send()` for fire-and-forget delivery. Use `run()` when the caller needs the outcome of that turn.
 
+## Ask a side question
+
+A loaded root Claude or Codex agent can answer a question using its current context while idle or running. Check `agent.capabilities?.supportsSideQuestions` after `refresh()`. The question and answer stay out of the parent conversation.
+
+```ts
+const side = agent.sideQuestions;
+const { jobId } = await side.start("What did the last test report?");
+let snapshot = await side.get(jobId);
+while (snapshot.state === "running") {
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  snapshot = await side.get(jobId);
+}
+if (snapshot.state === "succeeded") console.log(snapshot.result.response);
+```
+
+Pass earlier side exchanges as `{ history: [{ question, response }] }` to `start`. One side question can run per agent. Use `side.cancel(jobId)` to cancel it. A terminal snapshot is available on the same connection for up to five minutes. Disconnecting releases the job.
+
 ## Find agents by label
 
 Set `labels` at creation, then filter on them. The daemon does the matching:

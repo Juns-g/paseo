@@ -58,6 +58,23 @@ if (first.status === "idle") {
 
 只管发送、不关心结果时使用 `send()`。调用方需要该轮的结果时使用 `run()`。
 
+## 向会话旁问 {#ask-a-side-question}
+
+已加载的 Claude 或 Codex 根会话可在空闲或运行中回答当前上下文的问题。调用 `refresh()` 后可查看 `agent.capabilities?.supportsSideQuestions`。旁问及答案独立于主会话历史。
+
+```ts
+const side = agent.sideQuestions;
+const { jobId } = await side.start("上一次测试的结果是什么？");
+let snapshot = await side.get(jobId);
+while (snapshot.state === "running") {
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  snapshot = await side.get(jobId);
+}
+if (snapshot.state === "succeeded") console.log(snapshot.result.response);
+```
+
+可向 `start` 传入 `{ history: [{ question, response }] }` 接续此前的旁问。一个会话同时只能运行一个旁问，可用 `side.cancel(jobId)` 取消。结果在发起连接上最多保留五分钟，断开该连接即释放作业。
+
 ## 按标签查找 Agent {#find-agents-by-label}
 
 创建时设置 `labels`，之后按标签过滤。匹配由 daemon 完成：

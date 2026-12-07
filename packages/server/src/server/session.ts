@@ -953,6 +953,7 @@ export class Session {
     string,
     { owner: OwnedSubscription; agentIds: Set<string> }
   >();
+  private readonly sideQuestionSources = new Set<object>();
   private readonly clientSources = new Map<
     object,
     {
@@ -1611,7 +1612,12 @@ export class Session {
     }
   }
 
+  private releaseSideQuestions(source: object): void {
+    if (this.sideQuestionSources.delete(source)) this.agentManager.sideQuestions.release(source);
+  }
+
   clearAgentTimelineSubscription(source: object): void {
+    this.releaseSideQuestions(source);
     void this.delivery
       .detach(source)
       .catch((err) => this.sessionLogger.error({ err }, "Failed to release source subscriptions"));
@@ -2763,6 +2769,7 @@ export class Session {
     this.authorization.replacePermissions(permissions);
     this.connectedHostSession?.revoke();
     if (!this.authorization.allowsPermission("workspace.write")) {
+      for (const source of this.sideQuestionSources) this.releaseSideQuestions(source);
       void this.delivery
         .releaseFamily("browser-host")
         .catch((error) =>
@@ -3418,6 +3425,10 @@ export class Session {
     source?: object,
   ): Promise<void> | undefined {
     switch (msg.type) {
+      case "agent.side_question.start.request":
+      case "agent.side_question.get.request":
+      case "agent.side_question.cancel.request":
+        return this.handleSideQuestion(msg, source);
       case "agent.rewind.request":
         return this.handleAgentRewindRequest(msg, source);
       case "agent.provider.switch.request":
@@ -5751,6 +5762,54 @@ export class Session {
       } else {
         this.handleAgentRunError(agentId, error, "Failed to cancel running agent on request");
       }
+    }
+  }
+
+  private async handleSideQuestion(
+    msg: Extract<SessionInboundMessage, { type: `agent.side_question.${string}` }>,
+    source?: object,
+  ): Promise<void> {
+    const owner = source ?? this;
+    const { agentId, requestId } = msg;
+    try {
+      if (msg.type === "agent.side_question.start.request") {
+        const jobId = this.agentManager.startSideQuestion(
+          agentId,
+          owner,
+          msg.question,
+          msg.history ?? [],
+        );
+        this.sideQuestionSources.add(owner);
+        this.emitForSource(
+          { type: "agent.side_question.start.response", payload: { requestId, jobId } },
+          source,
+        );
+      } else {
+        const cancel = msg.type === "agent.side_question.cancel.request";
+        const snapshot = this.agentManager.sideQuestions.read(agentId, owner, msg.jobId, cancel);
+        this.emitForSource(
+          {
+            type: cancel
+              ? "agent.side_question.cancel.response"
+              : "agent.side_question.get.response",
+            payload: { requestId, snapshot },
+          },
+          source,
+        );
+      }
+    } catch (error) {
+      this.emitForSource(
+        {
+          type: "rpc_error",
+          payload: {
+            requestId,
+            requestType: msg.type,
+            error: error instanceof Error ? error.message : "Side question failed",
+            code: "handler_error",
+          },
+        },
+        source,
+      );
     }
   }
 
@@ -10660,6 +10719,7 @@ export class Session {
    * Clean up session resources
    */
   public async cleanup(): Promise<void> {
+    for (const source of this.sideQuestionSources) this.releaseSideQuestions(source);
     this.sessionLogger.trace({}, "agent.session.lifecycle.cleanup");
     this.isCleanedUp = true;
     this.unsubscribeSetupObservation();

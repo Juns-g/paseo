@@ -168,6 +168,8 @@ import {
   type DaemonBackgroundWorkInput,
   type DaemonBackgroundWorkKey,
 } from "./background-work/index.js";
+import { SideQuestions } from "./side-questions.js";
+import type { SideQuestionExchange } from "@getpaseo/protocol/messages";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
 
@@ -175,6 +177,7 @@ const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 15_000;
 const INTERRUPT_SETTLEMENT_TIMEOUT_MS = 2_000;
 const IMPORTABLE_SESSION_LIST_TIMEOUT_MS = 90_000;
+
 const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
   supportsStreaming: false,
   supportsSessionPersistence: true,
@@ -1245,6 +1248,7 @@ export class AgentManager {
    * activity and idle cleanup read this instead.
    */
   private readonly runningProviderSubagents = new Map<string, Set<string>>();
+  readonly sideQuestions = new SideQuestions();
   private readonly backgroundWork = new AgentBackgroundWorkStore();
   private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
   private readonly sessionEventTails = new Map<string, Promise<void>>();
@@ -2023,6 +2027,39 @@ export class AgentManager {
   async listProviderSubagents(parentAgentId: string): Promise<ProviderSubagentDescriptor[]> {
     this.requirePublicParent(parentAgentId);
     return await this.providerSubagents.list(parentAgentId);
+  }
+
+  startSideQuestion(
+    agentId: string,
+    owner: object,
+    question: string,
+    history: SideQuestionExchange[],
+  ): string {
+    const agent = this.requirePublicAgent(agentId);
+    if (
+      this.historySessions.has(agent.session) ||
+      this.inFlightAgentCloses.has(agent.id) ||
+      this.reloadedSessionCloses.has(agent.session) ||
+      this.lifecycleMutationTails.get(agentId)?.archive ||
+      this.collectingRuntimes.has(agentId) ||
+      agent.labels?.[PARENT_AGENT_ID_LABEL] ||
+      agent.lifecycle === "initializing"
+    )
+      throw new Error("Side question requires a loaded session");
+    const session = agent.session;
+    if (!session.capabilities.supportsSideQuestions || !session.askSideQuestion)
+      throw new Error("Side questions unsupported");
+    if (
+      !question.trim() ||
+      Buffer.byteLength(question) > 8192 ||
+      history.reduce(
+        (n, entry) => n + Buffer.byteLength(entry.question) + Buffer.byteLength(entry.response),
+        0,
+      ) > 32768
+    )
+      throw new Error("Invalid side question or history");
+    const ask = session.askSideQuestion.bind(session);
+    return this.sideQuestions.start(agent.id, owner, (signal) => ask(question, history, signal));
   }
 
   listAgentBackgroundWork(agentId: string): AgentBackgroundWorkItem[] {
@@ -3310,6 +3347,7 @@ export class AgentManager {
   }
 
   private async closeReloadedSession(session: AgentSession, agentId: string): Promise<void> {
+    this.sideQuestions.release(agentId);
     let operation = this.reloadedSessionCloses.get(session);
     if (!operation) {
       operation = session.close();
@@ -3448,6 +3486,7 @@ export class AgentManager {
       !agent.internal &&
       agent.activeForegroundTurnId === null &&
       !this.runs.hasRun(agent.id) &&
+      !this.sideQuestions.hasActive(agent.id) &&
       !this.providerSwitchReservations.has(agent.id) &&
       !agent.pendingReplacement &&
       agent.pendingPermissions.size === 0 &&
@@ -3500,6 +3539,7 @@ export class AgentManager {
     );
     await this.drainSessionEvents(agentId);
     if (canClose && !canClose()) return null;
+    this.sideQuestions.release(agentId);
     // Retain ownership until shutdown succeeds. A failed close may still own a
     // native writer, so publishing a resumable closed snapshot would orphan it.
     await agent.session.close();

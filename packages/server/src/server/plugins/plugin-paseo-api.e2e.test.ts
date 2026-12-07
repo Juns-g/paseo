@@ -143,6 +143,13 @@ export default function contribute(server: PluginServerContext) {
     const result = await paseo.agents.list({ page: { limit: 100 } });
     return { agentIds: result.entries.map((entry) => entry.agent.id) };
   });
+  server.handle(defineRpc({
+    name: "side", input: z.object({ agentId: z.string(), jobId: z.string().optional(), cancel: z.boolean().optional() }), output: z.string(),
+  }), async ({ agentId, jobId, cancel }, { paseo }) => {
+    const side = paseo.agents.ref(agentId).sideQuestions;
+    if (!jobId) return (await side.start("Ask the provider")).jobId;
+    return (cancel ? await side.cancel(jobId) : await side.get(jobId)).state;
+  });
   server.handle(append, ({ agentId, status }, { paseo }) =>
     paseo.agents.ref(agentId).timeline.append({
       type: "plugin",
@@ -170,9 +177,18 @@ export default function contribute(server: PluginServerContext) {
 }`,
   );
 
-  const daemon = await createTestPaseoDaemon({
-    agentClients: { ...createTestAgentClients(), pi: createTestAgentClient("pi") },
-  });
+  const pi = createTestAgentClient("pi");
+  const createSession = pi.createSession.bind(pi);
+  pi.createSession = async (...args) => {
+    const session = await createSession(...args);
+    session.capabilities.supportsSideQuestions = true;
+    session.askSideQuestion = (_question, _history, signal) =>
+      new Promise((resolve) =>
+        signal.addEventListener("abort", () => resolve(null), { once: true }),
+      );
+    return session;
+  };
+  const daemon = await createTestPaseoDaemon({ agentClients: { ...createTestAgentClients(), pi } });
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     appVersion: "0.4.0",
@@ -202,6 +218,13 @@ export default function contribute(server: PluginServerContext) {
       agentIds: expect.arrayContaining([Reflect.get(created, "agentId")]),
     });
     const agentId = Reflect.get(created, "agentId");
+    const jobId = await client.invokePluginRpc("paseo-api", "side", { agentId });
+    await expect(client.invokePluginRpc("paseo-api", "side", { agentId, jobId })).resolves.toBe(
+      "running",
+    );
+    await expect(
+      client.invokePluginRpc("paseo-api", "side", { agentId, jobId, cancel: true }),
+    ).resolves.toBe("cancelled");
     await expect(
       client.invokePluginRpc("paseo-api", "append", { agentId, status: "running" }),
     ).resolves.toEqual({ seq: expect.any(Number), epoch: expect.any(String) });

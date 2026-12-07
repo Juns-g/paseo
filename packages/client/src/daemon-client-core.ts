@@ -68,6 +68,7 @@ import { leanProtocolCodec } from "./daemon-protocol-codec-lean.js";
 import type {
   AgentStreamEventPayload,
   AgentSnapshotPayload,
+  SideQuestionExchange,
   ProjectPlacementPayload,
   AgentPermissionResolvedMessage,
   CreateAgentRequestMessage,
@@ -4536,6 +4537,35 @@ export class DaemonClientCore {
       });
     if (payload.error) throw new Error(payload.error);
     return payload.items;
+  }
+
+  private requireSideQuestions(): void {
+    // COMPAT(agentSideQuestions): added after v0.19.3, remove after 2027-06-07.
+    if (!this.lastServerInfoMessage?.features?.agentSideQuestions)
+      throw new Error("Update the host to ask side questions.");
+  }
+
+  async startSideQuestion(agentId: string, question: string, history?: SideQuestionExchange[]) {
+    this.requireSideQuestions();
+    const { jobId } =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.side_question.start.response">({
+        message: { type: "agent.side_question.start.request", agentId, question, history },
+      });
+    return { jobId };
+  }
+
+  async readSideQuestion(agentId: string, jobId: string, cancel = false) {
+    this.requireSideQuestions();
+    const { snapshot } = await this.sendNamespacedCorrelatedSessionRequest<
+      "agent.side_question.get.response" | "agent.side_question.cancel.response"
+    >({
+      message: {
+        type: cancel ? "agent.side_question.cancel.request" : "agent.side_question.get.request",
+        agentId,
+        jobId,
+      },
+    });
+    return snapshot;
   }
 
   async stopAgentBackgroundWork(

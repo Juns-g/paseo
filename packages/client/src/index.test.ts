@@ -1944,6 +1944,58 @@ test("agent reload reopens through the daemon RPC then returns the observed snap
   }
 });
 
+test("agent side questions use separate source-owned jobs", async () => {
+  const { client, ws } = await connectClient({ agentSideQuestions: true });
+  const side = client.agents.ref("agent-a").sideQuestions;
+  const history = [{ question: "Earlier?", response: "Yes" }];
+  const pending = side.start("Which file?", { history });
+  const start = parseSentSessionMessage(ws.sent.at(-1));
+  expect(start).toMatchObject({
+    type: "agent.side_question.start.request",
+    agentId: "agent-a",
+    question: "Which file?",
+    history,
+  });
+  expect(start).not.toHaveProperty("jobId");
+  ws.message(
+    sessionMessage({
+      type: "agent.side_question.start.response",
+      payload: { requestId: start.requestId, jobId: "job" },
+    }),
+  );
+  await expect(pending).resolves.toEqual({ jobId: "job" });
+  for (const operation of ["get", "cancel"] as const) {
+    const response = side[operation]("job");
+    const request = parseSentSessionMessage(ws.sent.at(-1));
+    expect(request).toMatchObject({
+      type: `agent.side_question.${operation}.request`,
+      agentId: "agent-a",
+      jobId: "job",
+    });
+    const snapshot =
+      operation === "cancel" ? { state: "cancelled" } : { state: "running", startedAt: 0 };
+    ws.message(
+      sessionMessage({
+        type: `agent.side_question.${operation}.response`,
+        payload: { requestId: request.requestId, snapshot },
+      }),
+    );
+    await expect(response).resolves.toEqual(snapshot);
+  }
+  await client.close();
+});
+
+test("side questions fail locally on older daemons", async () => {
+  const { client, ws } = await connectClient({});
+  const side = client.agents.ref("agent-a").sideQuestions;
+  const count = ws.sent.length;
+  await expect(side.start("question")).rejects.toThrow("Update the host");
+  await expect(side.get("job")).rejects.toThrow("Update the host");
+  await expect(side.cancel("job")).rejects.toThrow("Update the host");
+  expect(ws.sent).toHaveLength(count);
+  await client.close();
+});
+
 const BACKGROUND_WORK_FEATURES = { ownedSubscriptions: true, agentBackgroundWork: true };
 const SHELL_ITEM = {
   id: "bash-1",
