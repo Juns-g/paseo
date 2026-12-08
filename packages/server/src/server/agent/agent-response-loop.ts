@@ -351,16 +351,25 @@ function parseStructuredResponse<T>(
   return validator.validate(parsed);
 }
 
-/** Finds a number JSON.parse may have altered: an integer beyond the safe range or an overflow. */
-function findInexactNumber(value: unknown, path: string): string | null {
-  if (typeof value === "number")
-    return Number.isFinite(value) && (Number.isSafeInteger(value) || !Number.isInteger(value))
-      ? null
-      : path || "(root)";
-  if (typeof value !== "object" || value === null) return null;
-  for (const [key, item] of Object.entries(value)) {
-    const found = findInexactNumber(item, `${path}/${key}`);
-    if (found) return found;
+/**
+ * Finds a number JSON.parse may have altered: an integer beyond the safe range or an overflow.
+ * Walks with an explicit stack, since a valid reply can nest deeper than the call stack allows.
+ */
+function findInexactNumber(root: unknown): string | null {
+  const stack: [unknown, string][] = [[root, ""]];
+  while (stack.length) {
+    const [value, path] = stack.pop()!;
+    if (typeof value === "number") {
+      if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))
+        return path || "(root)";
+    } else if (typeof value === "object" && value !== null) {
+      // Reverse push keeps document order; keys are escaped as in JSON Pointer.
+      const entries = Object.entries(value);
+      for (let i = entries.length - 1; i >= 0; i -= 1) {
+        const [key, item] = entries[i]!;
+        stack.push([item, `${path}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`]);
+      }
+    }
   }
   return null;
 }
@@ -370,9 +379,9 @@ export function validateStructuredAgentResponse(
   schema: JsonSchema,
 ): ReturnType<SchemaValidator<unknown>["validate"]> {
   const result = parseStructuredResponse<unknown>(response, buildJsonSchemaValidator(schema));
-  const inexact = result.ok ? findInexactNumber(result.value, "") : null;
+  const inexact = result.ok ? findInexactNumber(result.value) : null;
   return inexact
-    ? { ok: false, errors: [`${inexact}: number is outside the safe range; read rawReply`] }
+    ? { ok: false, errors: [`number outside the safe range, read rawReply: ${inexact}`] }
     : result;
 }
 
