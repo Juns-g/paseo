@@ -351,8 +351,29 @@ function parseStructuredResponse<T>(
   return validator.validate(parsed);
 }
 
-export function validateStructuredAgentResponse(response: string, schema: JsonSchema) {
-  return parseStructuredResponse(response, buildJsonSchemaValidator(schema));
+/** Finds a number JSON.parse may have altered: an integer beyond the safe range or an overflow. */
+function findInexactNumber(value: unknown, path: string): string | null {
+  if (typeof value === "number")
+    return Number.isFinite(value) && (Number.isSafeInteger(value) || !Number.isInteger(value))
+      ? null
+      : path || "(root)";
+  if (typeof value !== "object" || value === null) return null;
+  for (const [key, item] of Object.entries(value)) {
+    const found = findInexactNumber(item, `${path}/${key}`);
+    if (found) return found;
+  }
+  return null;
+}
+
+export function validateStructuredAgentResponse(
+  response: string,
+  schema: JsonSchema,
+): ReturnType<SchemaValidator<unknown>["validate"]> {
+  const result = parseStructuredResponse<unknown>(response, buildJsonSchemaValidator(schema));
+  const inexact = result.ok ? findInexactNumber(result.value, "") : null;
+  return inexact
+    ? { ok: false, errors: [`${inexact}: number is outside the safe range; read rawReply`] }
+    : result;
 }
 
 export async function getStructuredAgentResponse<T>(

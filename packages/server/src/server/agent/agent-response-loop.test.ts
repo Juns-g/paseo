@@ -7,6 +7,7 @@ import {
   StructuredAgentFallbackError,
   StructuredAgentResponseError,
   StructuredAgentTimeoutError,
+  validateStructuredAgentResponse,
   type AgentCaller,
 } from "./agent-response-loop.js";
 import type { AgentManager } from "./agent-manager.js";
@@ -129,6 +130,31 @@ describe("getStructuredAgentResponse", () => {
     });
 
     expect(result).toEqual({ value: 42 });
+  });
+});
+
+describe("validateStructuredAgentResponse", () => {
+  const schema = {
+    type: "object",
+    properties: { id: { type: "integer" }, score: { type: "number" }, items: { type: "array" } },
+  };
+
+  it("keeps safe numbers and decimals", () => {
+    expect(validateStructuredAgentResponse('{"id":9007199254740991,"score":0.5}', schema)).toEqual({
+      ok: true,
+      value: { id: 9007199254740991, score: 0.5 },
+    });
+  });
+
+  it("rejects numbers that JSON.parse would change", () => {
+    expect(validateStructuredAgentResponse('{"id":9007199254740993}', schema)).toEqual({
+      ok: false,
+      errors: ["/id: number is outside the safe range; read rawReply"],
+    });
+    expect(validateStructuredAgentResponse('{"items":[1,{"score":1e400}]}', schema)).toEqual({
+      ok: false,
+      errors: ["/items/1/score: number is outside the safe range; read rawReply"],
+    });
   });
 });
 
