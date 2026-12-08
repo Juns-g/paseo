@@ -233,6 +233,29 @@
           },
           "additionalProperties": false
         },
+        "apns": {
+          "description": "Direct APNs delivery for native iOS push tokens (apns:<environment>:<hex>). Read at startup.",
+          "type": "object",
+          "properties": {
+            "keyPath": {
+              "description": "Path to the APNs auth key (.p8).",
+              "type": "string"
+            },
+            "keyId": {
+              "description": "Key ID of the APNs auth key.",
+              "type": "string"
+            },
+            "teamId": {
+              "description": "Apple developer team ID.",
+              "type": "string"
+            },
+            "topic": {
+              "description": "APNs topic, the iOS app bundle ID. Defaults to page.juns.paseo.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
         "relay": {
           "type": "object",
           "properties": {

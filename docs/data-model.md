@@ -72,7 +72,7 @@ $PASEO_HOME/
 ├── plugins/
 │   ├── sources.json                      # Managed kind and Git acquisition remote
 │   └── {pluginId}/{uuid}/                # Git checkout or npm package/lockfile/dependency tree
-└── push-tokens.json                     # Expo push notification tokens
+└── push-tokens.json                     # Expo and APNs push tokens
 ```
 
 The `agents/{sanitized-cwd}/` directory name is derived from the agent's `cwd` by stripping the filesystem root and replacing path separators with `-` (Windows drive letters become a `C-` style prefix). Persistent server stores write atomically by writing a temp file in the target directory and then renaming it into place.
@@ -585,7 +585,15 @@ than treating it as valid.
 }
 ```
 
-Simple set of Expo push notification tokens. Loaded with permissive parsing (filters non-string entries). Persisted with atomic temp-file rename.
+Push token subscriptions. Loaded with permissive parsing (filters non-string entries). Persisted with atomic temp-file rename.
+
+Two token kinds share `register_push_token` and this file. Expo tokens go through Expo's push API.
+Native iOS clients register their raw APNs device token as `apns:<sandbox|production>:<hex>`; the
+daemon stores the lowercased form, ignores a malformed `apns:` token, and sends directly to APNs
+(`packages/server/src/server/push/apns.ts`) when `daemon.apns` (`keyPath`, `keyId`, `teamId`,
+optional `topic`) or the `PASEO_APNS_*` variables are set. Without that config the daemon keeps APNs
+tokens and skips their sends. APNs `410` and `BadDeviceToken` revoke the token. The config is read at
+startup.
 
 ---
 

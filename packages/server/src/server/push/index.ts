@@ -7,10 +7,18 @@ import {
   type NotificationPreferencesInput,
 } from "@getpaseo/protocol/notification-preferences";
 
+import {
+  ApnsService,
+  formatApnsToken,
+  isApnsToken,
+  parseApnsToken,
+  type ApnsConfig,
+} from "./apns.js";
 import { PushService, type PushPayload } from "./push-service.js";
 import { PushTokenStore } from "./token-store.js";
 
 export type { PushPayload };
+export type { ApnsConfig } from "./apns.js";
 
 const PUSH_TOKEN_LEASE_MS = 48 * 60 * 60 * 1000;
 
@@ -44,24 +52,50 @@ export function createPushNotifications(options: {
   logger: pino.Logger;
   filePath: string;
   now?: () => number;
-  deliver?: (tokens: string[], payload: PushPayload) => Promise<void>;
+  /** Direct APNs delivery for `apns:` tokens; `null` keeps those tokens but skips their sends. */
+  apns?: ApnsConfig | null;
+  deliver?: (tokens: string[], payload: PushPayload, kind?: NotificationKind) => Promise<void>;
 }): PushNotifications {
   const now = options.now ?? Date.now;
   const store = new PushTokenStore(options.logger, options.filePath, now, PUSH_TOKEN_LEASE_MS);
-  const service = new PushService({
-    logger: options.logger,
-    revokeToken: (token) => store.revokeToken(token),
-  });
-  const deliver =
-    options.deliver ??
-    ((tokens: string[], payload: PushPayload) => service.sendPush(tokens, payload));
+  const revokeToken = (token: string) => store.revokeToken(token);
+  const service = new PushService({ logger: options.logger, revokeToken });
+  const apns = options.apns
+    ? new ApnsService({ logger: options.logger, config: options.apns, revokeToken })
+    : null;
+  let loggedMissingApnsConfig = false;
+  async function deliverByTransport(
+    tokens: string[],
+    payload: PushPayload,
+    kind?: NotificationKind,
+  ): Promise<void> {
+    const expoTokens = tokens.filter((token) => !isApnsToken(token));
+    const apnsTokens = tokens.filter(isApnsToken);
+    if (apnsTokens.length > 0 && !apns && !loggedMissingApnsConfig) {
+      loggedMissingApnsConfig = true;
+      options.logger.debug(
+        { apnsTokenCount: apnsTokens.length },
+        "Skipping APNs push: daemon.apns is not configured",
+      );
+    }
+    await Promise.all([
+      expoTokens.length > 0 ? service.sendPush(expoTokens, payload) : undefined,
+      apns && apnsTokens.length > 0 ? apns.sendPush(apnsTokens, payload, kind) : undefined,
+    ]);
+  }
+  const deliver = options.deliver ?? deliverByTransport;
 
   return {
     renew(token, preferences) {
-      store.renewToken(token, preferences);
+      const normalized = normalizePushToken(token);
+      if (normalized === null) {
+        options.logger.warn("Ignoring malformed APNs push token");
+        return;
+      }
+      store.renewToken(normalized, preferences);
     },
     revoke(token) {
-      store.revokeToken(token);
+      store.revokeToken(normalizePushToken(token) ?? token);
     },
     async send(payload, kind) {
       const subscriptions = store.getActiveSubscriptions();
@@ -79,7 +113,14 @@ export function createPushNotifications(options: {
         "Sending push notification",
       );
       if (tokens.length === 0) return;
-      await deliver(tokens, payload);
+      await deliver(tokens, payload, kind);
     },
   };
+}
+
+/** Canonical stored form; `null` for an `apns:` token that does not parse. Expo tokens pass through. */
+function normalizePushToken(token: string): string | null {
+  if (!isApnsToken(token)) return token;
+  const parsed = parseApnsToken(token);
+  return parsed ? formatApnsToken(parsed) : null;
 }

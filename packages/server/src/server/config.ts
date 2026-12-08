@@ -21,6 +21,7 @@ import type {
 import { ProviderOverrideSchema } from "./agent/provider-launch-config.js";
 import { AgentProviderSchema } from "@getpaseo/protocol/provider-manifest";
 import { hashDaemonPassword } from "./auth.js";
+import { DEFAULT_APNS_TOPIC, type ApnsConfig } from "./push/apns.js";
 import { resolveSpeechConfig } from "./speech/speech-config-resolver.js";
 import { readSpeechSettings } from "./speech/speech-settings.js";
 import { mergeHostnames, parseHostnamesEnv, type HostnamesConfig } from "./hostnames.js";
@@ -523,6 +524,23 @@ function resolveWorktreesRoot(
     : path.resolve(paseoHome, expandedRoot);
 }
 
+function resolveApnsConfig(
+  env: NodeJS.ProcessEnv,
+  persisted: ReturnType<typeof loadPersistedConfig>,
+): ApnsConfig | null {
+  const persistedApns = persisted.daemon?.apns;
+  const keyPath = nonEmptyEnv(env.PASEO_APNS_KEY_PATH) ?? persistedApns?.keyPath;
+  const keyId = nonEmptyEnv(env.PASEO_APNS_KEY_ID) ?? persistedApns?.keyId;
+  const teamId = nonEmptyEnv(env.PASEO_APNS_TEAM_ID) ?? persistedApns?.teamId;
+  if (!keyPath || !keyId || !teamId) return null;
+  return {
+    keyPath: expandTilde(keyPath),
+    keyId,
+    teamId,
+    topic: nonEmptyEnv(env.PASEO_APNS_TOPIC) ?? persistedApns?.topic ?? DEFAULT_APNS_TOPIC,
+  };
+}
+
 function resolveAppendSystemPrompt(persisted: ReturnType<typeof loadPersistedConfig>): string {
   return persisted.daemon?.appendSystemPrompt ?? "";
 }
@@ -683,6 +701,7 @@ export function resolveConfigFromPersisted(
     serviceProxy: resolveServiceProxyConfig(env, persisted),
     webUi: resolveWebUiConfig(paseoHome, env, cli, persisted),
     auth: resolveAuthConfig(env, persisted),
+    apns: resolveApnsConfig(env, persisted),
     openai,
     speech,
     voiceLlmProvider: voiceLlm.provider,

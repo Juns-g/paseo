@@ -103,6 +103,11 @@ The `worktree-include` built-in copies gitignored files selected by
 [`.worktreeinclude`](../public-docs/worktrees.md#copy-local-files-with-worktreeinclude)
 before setup and agents, through `worktree.create.after`.
 
+The `host-overview` built-in serves `host.overview`, a snapshot of CPU, memory, disk, uptime, OS, and
+versions for clients that call `invokePluginRpc` directly. CPU usage is measured against the previous
+call's sample, so it keeps no timer. On macOS, memory comes from `vm_stat`, because `os.freemem()`
+counts only free pages.
+
 The `cloudflared-tunnel` and `tailscale-funnel` built-ins register tunnel providers through
 `server.registerTunnelProvider()`. Both start without installed binaries or credentials and report
 availability through `status()`. `cloudflared-tunnel` runs quick tunnels only, with `--url` set to

@@ -334,6 +334,21 @@ export const PersistedConfigSchema = z
           })
           .strict()
           .optional(),
+        apns: z
+          .object({
+            keyPath: z.string().optional().describe("Path to the APNs auth key (.p8)."),
+            keyId: z.string().optional().describe("Key ID of the APNs auth key."),
+            teamId: z.string().optional().describe("Apple developer team ID."),
+            topic: z
+              .string()
+              .optional()
+              .describe("APNs topic, the iOS app bundle ID. Defaults to page.juns.paseo."),
+          })
+          .strict()
+          .optional()
+          .describe(
+            "Direct APNs delivery for native iOS push tokens (apns:<environment>:<hex>). Read at startup.",
+          ),
         relay: z
           .object({
             enabled: z.boolean().optional(),
