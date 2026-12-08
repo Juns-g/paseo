@@ -587,13 +587,21 @@ than treating it as valid.
 
 Push token subscriptions. Loaded with permissive parsing (filters non-string entries). Persisted with atomic temp-file rename.
 
-Two token kinds share `register_push_token` and this file. Expo tokens go through Expo's push API.
+Three token kinds share `register_push_token` and this file. Expo tokens go through Expo's push API.
 Native iOS clients register their raw APNs device token as `apns:<sandbox|production>:<hex>`; the
 daemon stores the lowercased form, ignores a malformed `apns:` token, and sends directly to APNs
 (`packages/server/src/server/push/apns.ts`) when `daemon.apns` (`keyPath`, `keyId`, `teamId`,
 optional `topic`) or the `PASEO_APNS_*` variables are set. Without that config the daemon keeps APNs
 tokens and skips their sends. APNs `410` and `BadDeviceToken` revoke the token. The config is read at
 startup.
+
+A Live Activity registers `apns-la:<sandbox|production>:<agentId>:<hex>`. It receives only
+`liveactivity` pushes for that agent (`packages/server/src/server/push/live-activity.ts`): status
+changes, at most one per agent every 2 seconds, and an `end` when the agent finishes or fails. The
+daemon revokes the token after the end, and never sends it alert pushes. Heartbeats keep renewing the
+device's alert token, not a Live Activity token.
+
+`paseo daemon doctor` reports token counts per kind without printing tokens.
 
 ---
 

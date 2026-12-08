@@ -239,6 +239,7 @@ import { HubExecutionController } from "./hub/execution-controller.js";
 import type { HubExecutionAgents } from "./hub/daemon-executions.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
 import type { PushNotifications } from "./push/index.js";
+import { isLiveActivityToken } from "./push/live-activity.js";
 import {
   archivePersistedWorkspaceRecord,
   archiveWorkspaceContents,
@@ -5897,7 +5898,8 @@ export class Session {
     token: string,
     preferences?: Parameters<PushNotifications["renew"]>[1],
   ): void {
-    this.currentClientMetadata().pushToken = token;
+    // A Live Activity token is per activity; heartbeats keep renewing the device's alert token.
+    if (!isLiveActivityToken(token)) this.currentClientMetadata().pushToken = token;
     this.pushNotifications.renew(token, preferences);
     this.sessionLogger.info("Registered push token");
   }

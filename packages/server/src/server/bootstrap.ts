@@ -169,6 +169,7 @@ import { applyTerminalAgentHookSetting } from "../terminal/agent-hooks/terminal-
 import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
 import { createRelayRuntime, type RelayRuntime } from "./relay-runtime.js";
 import { admitSecuredRelaySocket } from "./websocket/secure-relay-ingress.js";
+import { attachLiveActivityUpdates, LiveActivityPublisher } from "./push/live-activity.js";
 import {
   createPushNotifications,
   type ApnsConfig,
@@ -1108,6 +1109,26 @@ async function assemblePaseoDaemon({
     agentManager,
     agentStorage,
   );
+  const pushLogger = logger.child({ module: "push" });
+  const daemonPushNotifications = config.pushNotifications
+    ? null
+    : createPushNotifications({
+        logger: pushLogger,
+        filePath: path.join(config.paseoHome, "push-tokens.json"),
+        apns: config.apns ?? null,
+      });
+  const detachLiveActivityUpdates = daemonPushNotifications
+    ? attachLiveActivityUpdates({
+        agents: agentManager,
+        publisher: new LiveActivityPublisher({
+          hostName: getHostName,
+          send: (update) => daemonPushNotifications.sendLiveActivity(update),
+          resolveTitle: async (agentId, fallback) =>
+            (await agentStorage.get(agentId))?.title || fallback || "Agent",
+          onError: (error) => pushLogger.warn({ err: error }, "Live Activity push failed"),
+        }),
+      })
+    : () => undefined;
   await agentStorage.initialize();
   const restartRecovery = createRestartRecovery({
     storage: agentStorage,
@@ -2060,12 +2081,7 @@ async function assemblePaseoDaemon({
               orchestrationSkills,
               workspaceLabelService,
               workspaceArchiveOperations,
-              config.pushNotifications ??
-                createPushNotifications({
-                  logger: logger.child({ module: "push" }),
-                  filePath: path.join(config.paseoHome, "push-tokens.json"),
-                  apns: config.apns ?? null,
-                }),
+              config.pushNotifications ?? daemonPushNotifications ?? undefined,
               tunnelManager,
             );
             pluginRuntime.bindPaseoSessionHost(wsServer);
@@ -2192,6 +2208,7 @@ async function assemblePaseoDaemon({
         logger.warn({ err: error }, "Agent shutdown tasks did not finish before provider shutdown");
       });
       detachAgentStoragePersistence();
+      detachLiveActivityUpdates();
       await agentStorage.flush().catch(() => undefined);
       await agentProviderRuntime.shutdown();
       if (shutdownFlushTimedOut) {

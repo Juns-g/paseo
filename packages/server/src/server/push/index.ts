@@ -13,7 +13,15 @@ import {
   isApnsToken,
   parseApnsToken,
   type ApnsConfig,
+  type ApnsSend,
 } from "./apns.js";
+import {
+  buildLiveActivityPayload,
+  formatLiveActivityToken,
+  isLiveActivityToken,
+  parseLiveActivityToken,
+  type LiveActivityUpdate,
+} from "./live-activity.js";
 import { PushService, type PushPayload } from "./push-service.js";
 import { PushTokenStore } from "./token-store.js";
 
@@ -48,6 +56,14 @@ export interface PushNotifications {
 
 export type PushNotificationSender = Pick<PushNotifications, "send">;
 
+export interface DaemonPushNotifications extends PushNotifications {
+  /**
+   * Sends one Live Activity update or end to every `apns-la:` token registered for
+   * `update.activityId`. An end also revokes those tokens: the activity is over.
+   */
+  sendLiveActivity(update: LiveActivityUpdate): Promise<void>;
+}
+
 export function createPushNotifications(options: {
   logger: pino.Logger;
   filePath: string;
@@ -55,13 +71,20 @@ export function createPushNotifications(options: {
   /** Direct APNs delivery for `apns:` tokens; `null` keeps those tokens but skips their sends. */
   apns?: ApnsConfig | null;
   deliver?: (tokens: string[], payload: PushPayload, kind?: NotificationKind) => Promise<void>;
-}): PushNotifications {
+  /** Replaces the HTTP/2 transport to APNs; tests only. */
+  apnsSend?: ApnsSend;
+}): DaemonPushNotifications {
   const now = options.now ?? Date.now;
   const store = new PushTokenStore(options.logger, options.filePath, now, PUSH_TOKEN_LEASE_MS);
   const revokeToken = (token: string) => store.revokeToken(token);
   const service = new PushService({ logger: options.logger, revokeToken });
   const apns = options.apns
-    ? new ApnsService({ logger: options.logger, config: options.apns, revokeToken })
+    ? new ApnsService({
+        logger: options.logger,
+        config: options.apns,
+        revokeToken,
+        ...(options.apnsSend ? { send: options.apnsSend } : {}),
+      })
     : null;
   let loggedMissingApnsConfig = false;
   async function deliverByTransport(
@@ -89,7 +112,7 @@ export function createPushNotifications(options: {
     renew(token, preferences) {
       const normalized = normalizePushToken(token);
       if (normalized === null) {
-        options.logger.warn("Ignoring malformed APNs push token");
+        options.logger.warn("Ignoring malformed APNs or Live Activity push token");
         return;
       }
       store.renewToken(normalized, preferences);
@@ -98,7 +121,10 @@ export function createPushNotifications(options: {
       store.revokeToken(normalizePushToken(token) ?? token);
     },
     async send(payload, kind) {
-      const subscriptions = store.getActiveSubscriptions();
+      // Live Activity tokens only take Live Activity pushes.
+      const subscriptions = store
+        .getActiveSubscriptions()
+        .filter((entry) => !isLiveActivityToken(entry.token));
       const tokens = subscriptions
         .filter((entry) => {
           const preferences =
@@ -115,11 +141,46 @@ export function createPushNotifications(options: {
       if (tokens.length === 0) return;
       await deliver(tokens, payload, kind);
     },
+    async sendLiveActivity(update) {
+      const targets = store.getActiveTokens().flatMap((token) => {
+        const parsed = isLiveActivityToken(token) ? parseLiveActivityToken(token) : null;
+        return parsed?.activityId === update.activityId ? [{ token, target: parsed }] : [];
+      });
+      if (targets.length === 0) return;
+      if (!apns) {
+        if (!loggedMissingApnsConfig) {
+          loggedMissingApnsConfig = true;
+          options.logger.debug(
+            { apnsTokenCount: targets.length },
+            "Skipping APNs push: daemon.apns is not configured",
+          );
+        }
+        return;
+      }
+      const body = buildLiveActivityPayload(update);
+      options.logger.info(
+        { activityId: update.activityId, event: update.event, tokenCount: targets.length },
+        "Sending Live Activity push",
+      );
+      await Promise.all(
+        targets.map(({ token, target }) => apns.sendLiveActivity({ token, target, body })),
+      );
+      if (update.event === "end") {
+        for (const { token } of targets) store.revokeToken(token);
+      }
+    },
   };
 }
 
-/** Canonical stored form; `null` for an `apns:` token that does not parse. Expo tokens pass through. */
+/**
+ * Canonical stored form; `null` for an `apns:` or `apns-la:` token that does not parse. Expo tokens
+ * pass through.
+ */
 function normalizePushToken(token: string): string | null {
+  if (isLiveActivityToken(token)) {
+    const parsed = parseLiveActivityToken(token);
+    return parsed ? formatLiveActivityToken(parsed) : null;
+  }
   if (!isApnsToken(token)) return token;
   const parsed = parseApnsToken(token);
   return parsed ? formatApnsToken(parsed) : null;

@@ -204,46 +204,81 @@ export class ApnsService {
 
   async sendPush(tokens: string[], payload: PushPayload, kind?: NotificationKind): Promise<void> {
     const body = buildApnsPayload(payload, kind);
-    const send = this.options.send ?? sendWithHttp2;
-    await Promise.all(tokens.map((token) => this.sendOne(send, token, body)));
+    await Promise.all(
+      tokens.map((token) => {
+        const parsed = parseApnsToken(token);
+        if (!parsed) {
+          this.options.revokeToken(token);
+          return undefined;
+        }
+        return this.sendOne({
+          token,
+          target: parsed,
+          pushType: "alert",
+          topic: this.options.config.topic,
+          body,
+        });
+      }),
+    );
   }
 
-  private async sendOne(send: ApnsSend, token: string, body: string): Promise<void> {
-    const parsed = parseApnsToken(token);
-    if (!parsed) {
-      this.options.revokeToken(token);
-      return;
-    }
+  /** One Live Activity update or end; `token` is the stored `apns-la:` form, used for revocation. */
+  async sendLiveActivity(input: {
+    token: string;
+    target: ApnsToken;
+    body: string;
+  }): Promise<ApnsDeliveryResult> {
+    return this.sendOne({
+      ...input,
+      pushType: "liveactivity",
+      topic: `${this.options.config.topic}.push-type.liveactivity`,
+    });
+  }
+
+  private async sendOne(input: {
+    token: string;
+    target: ApnsToken;
+    pushType: "alert" | "liveactivity";
+    topic: string;
+    body: string;
+  }): Promise<ApnsDeliveryResult> {
+    const send = this.options.send ?? sendWithHttp2;
+    const { environment, deviceToken } = input.target;
     try {
       const response = await send({
-        origin: APNS_HOSTS[parsed.environment],
-        path: `/3/device/${parsed.deviceToken}`,
+        origin: APNS_HOSTS[environment],
+        path: `/3/device/${deviceToken}`,
         headers: {
           authorization: `bearer ${await this.jwt.get()}`,
-          "apns-topic": this.options.config.topic,
-          "apns-push-type": "alert",
+          "apns-topic": input.topic,
+          "apns-push-type": input.pushType,
           "apns-priority": "10",
           "content-type": "application/json",
         },
-        body,
+        body: input.body,
       });
-      if (response.status === 200) return;
+      if (response.status === 200) return "delivered";
       const reason = parseReason(response.body);
       this.logger.error(
-        { status: response.status, reason, environment: parsed.environment },
+        { status: response.status, reason, environment, pushType: input.pushType },
         "APNs push failed for token",
       );
-      if (response.status === 410 || reason === "BadDeviceToken" || reason === "Unregistered") {
-        this.options.revokeToken(token);
-      }
       if (reason === "ExpiredProviderToken" || reason === "InvalidProviderToken") {
         this.jwt.invalidate();
       }
+      if (response.status === 410 || reason === "BadDeviceToken" || reason === "Unregistered") {
+        this.options.revokeToken(input.token);
+        return "revoked";
+      }
+      return "failed";
     } catch (error) {
       this.logger.error({ err: error }, "Failed to send APNs push notification");
+      return "failed";
     }
   }
 }
+
+export type ApnsDeliveryResult = "delivered" | "revoked" | "failed";
 
 function parseReason(body: string): string | undefined {
   try {

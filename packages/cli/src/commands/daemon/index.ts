@@ -1,6 +1,7 @@
 import { Command } from "commander";
 import { startCommand, daemonRunCommand } from "./start.js";
 import { daemonStatusCommand } from "./status.js";
+import { daemonDoctorCommand } from "./doctor.js";
 import { daemonStopCommand } from "./stop.js";
 import { daemonRestartCommand } from "./restart.js";
 import { runSetPasswordCommand } from "./set-password.js";
@@ -16,6 +17,7 @@ export function createDaemonCommand(): Command {
     startCommand(),
     daemonRunCommand(),
     daemonStatusCommand(),
+    daemonDoctorCommand(),
     daemonStopCommand(),
     daemonRestartCommand(),
     daemonReloadCommand(),
