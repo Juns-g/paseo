@@ -215,7 +215,7 @@ describe("desktop packaging", () => {
     }
   });
 
-  it("grants Helper (Plugin) its native-addon entitlements and keeps local ad-hoc library validation disabled", () => {
+  it("scopes macOS disable-library-validation to Helper (Plugin) while keeping main app and other helpers library-validated", () => {
     const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
     expect(config).toContain("hardenedRuntime: true");
     expect(config).toContain("sign: ./scripts/mac-sign.js");
@@ -232,19 +232,15 @@ describe("desktop packaging", () => {
       join(packageRoot, "build", "entitlements.mac.plugin.plist"),
     );
 
-    // Personal fork: local ad-hoc builds need disable-library-validation on the main app and
-    // every helper, or macOS 27.3 refuses to map the ad-hoc signed Electron Framework (f48594b0c).
     expect(appEntitlements).toEqual([
       "com.apple.security.cs.allow-jit",
-      "com.apple.security.cs.disable-library-validation",
       "com.apple.security.device.audio-input",
     ]);
+    expect(appEntitlements).not.toContain("com.apple.security.cs.disable-library-validation");
     expect(appEntitlements).not.toContain("com.apple.security.cs.allow-unsigned-executable-memory");
 
-    expect(inheritEntitlements).toEqual([
-      "com.apple.security.cs.allow-jit",
-      "com.apple.security.cs.disable-library-validation",
-    ]);
+    expect(inheritEntitlements).toEqual(["com.apple.security.cs.allow-jit"]);
+    expect(inheritEntitlements).not.toContain("com.apple.security.cs.disable-library-validation");
     expect(inheritEntitlements).not.toContain("com.apple.security.device.audio-input");
 
     expect(pluginEntitlements).toEqual([
@@ -359,6 +355,33 @@ describe("desktop packaging", () => {
     expect(forFile("Contents/Library/LoginItems/Paseo Login Helper.app").entitlements).toBe(
       loginHelperPlist,
     );
+
+    const adhoc = {
+      app: appPath,
+      platform: "darwin",
+      identity: "-",
+      optionsForFile: (file: string) => ({
+        entitlements:
+          file === appPath
+            ? "build/entitlements.mac.plist"
+            : "build/entitlements.mac.inherit.plist",
+      }),
+    };
+    await macSign.createMacSigner({
+      signAsync: async (opts) => {
+        for (const file of [appPath, posix.join(appPath, "Contents/Frameworks/Paseo Helper.app")]) {
+          const plist = String(opts.optionsForFile!(file).entitlements);
+          expect(parseBooleanEntitlementKeys(join(packageRoot, plist))).toEqual(
+            [
+              ...parseBooleanEntitlementKeys(
+                join(packageRoot, adhoc.optionsForFile(file).entitlements),
+              ),
+              "com.apple.security.cs.disable-library-validation",
+            ].sort(),
+          );
+        }
+      },
+    })(adhoc);
 
     const masReceived: MacSignOptions[] = [];
     const masOpts: MacSignOptions = { app: appPath, platform: "mas" };
@@ -509,22 +532,18 @@ describe("desktop packaging", () => {
       expect(invocations.some((call) => call.command === pluginHelperExe)).toBe(true);
       expect(invocations.some((call) => call.command === genericHelperExe)).toBe(true);
 
-      // Personal fork: every helper disables library validation, so the generic Helper may load it.
-      const sipEnabledLogs: string[] = [];
-      smoke.assertDarwinSigningAndLibraryValidation(appPath, {
-        platform: "darwin",
-        arch: "arm64",
-        log: (message) => sipEnabledLogs.push(message),
-        spawnSync: createFakeSpawn({
-          genericHelperResult: addonLoadedResult,
-          sipEnabled: true,
+      // When SIP is enabled, generic Helper must reject the ad-hoc-signed addon.
+      expect(() =>
+        smoke.assertDarwinSigningAndLibraryValidation(appPath, {
+          platform: "darwin",
+          arch: "arm64",
+          log: () => {},
+          spawnSync: createFakeSpawn({
+            genericHelperResult: addonLoadedResult,
+            sipEnabled: true,
+          }),
         }),
-      });
-      expect(
-        sipEnabledLogs.some((line) =>
-          line.includes("local ad-hoc builds disable library validation"),
-        ),
-      ).toBe(true);
+      ).toThrow(/Expected generic Helper to reject ad-hoc-signed addon/);
 
       // When host SIP is disabled (e.g. GitHub Actions macOS runners), the smoke still passes
       // after confirming Hardened Runtime flags, per-bundle entitlements, and Helper (Plugin) dlopen.
@@ -538,7 +557,7 @@ describe("desktop packaging", () => {
           sipEnabled: false,
         }),
       });
-      expect(sipDisabledLogs.some((line) => line.includes("local ad-hoc builds"))).toBe(true);
+      expect(sipDisabledLogs.some((line) => line.includes("host SIP is disabled"))).toBe(true);
 
       // Even when SIP is disabled, an unrelated non-zero generic Helper failure must still fail smoke.
       expect(() =>

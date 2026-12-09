@@ -7,6 +7,7 @@ import {
   StructuredAgentFallbackError,
   StructuredAgentResponseError,
   StructuredAgentTimeoutError,
+  validateStructuredAgentResponse,
   type AgentCaller,
 } from "./agent-response-loop.js";
 import type { AgentManager } from "./agent-manager.js";
@@ -129,6 +130,47 @@ describe("getStructuredAgentResponse", () => {
     });
 
     expect(result).toEqual({ value: 42 });
+  });
+});
+
+describe("validateStructuredAgentResponse", () => {
+  const schema = {
+    type: "object",
+    properties: { id: { type: "integer" }, score: { type: "number" }, items: { type: "array" } },
+  };
+
+  it("keeps safe numbers and decimals", () => {
+    expect(validateStructuredAgentResponse('{"id":9007199254740991,"score":0.5}', schema)).toEqual({
+      ok: true,
+      value: { id: 9007199254740991, score: 0.5 },
+    });
+  });
+
+  it("rejects numbers that JSON.parse would change", () => {
+    expect(validateStructuredAgentResponse('{"id":9007199254740993}', schema)).toEqual({
+      ok: false,
+      errors: ["number outside the safe range, read rawReply: /id"],
+    });
+    expect(
+      validateStructuredAgentResponse('{"items":[1,{"score":1e400}],"extra":1e400}', schema),
+    ).toEqual({
+      ok: false,
+      errors: ["number outside the safe range, read rawReply: /items/1/score"],
+    });
+    expect(validateStructuredAgentResponse('{"a/b~c":-1e400}', schema)).toEqual({
+      ok: false,
+      errors: ["number outside the safe range, read rawReply: /a~1b~0c"],
+    });
+  });
+
+  it("checks replies nested deeper than the call stack", () => {
+    const nest = (leaf: string) => `{"items":${"[".repeat(20_000)}${leaf}${"]".repeat(20_000)}}`;
+    expect(validateStructuredAgentResponse(nest("1"), schema).ok).toBe(true);
+    const deep = validateStructuredAgentResponse(nest("9007199254740993"), schema);
+    expect(deep.ok).toBe(false);
+    expect(deep.ok ? "" : deep.errors[0]).toMatch(
+      /^number outside the safe range, read rawReply: \/items\/0\/0\//,
+    );
   });
 });
 

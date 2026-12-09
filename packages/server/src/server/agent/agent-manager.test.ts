@@ -24,6 +24,7 @@ import {
 import { AgentStorage, parseStoredAgentRecord } from "./agent-storage.js";
 import { AgentTimeline, createStoredAgentTimeline } from "./timeline/index.js";
 import { DeferredTimelineBackend, openTestTimelineDatabase } from "./timeline/testing.js";
+import { SideQuestions } from "./side-questions.js";
 import { AgentTurnStartCanceledError } from "./agent-sdk-types.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import {
@@ -93,6 +94,52 @@ import { V2Harness } from "./providers/opencode/test-utils/v2-harness.js";
 
 const DESKTOP_OPEN_AGENT_TAB_LABEL = getOpenAgentTabLabel("desktop-client");
 const MOBILE_OPEN_AGENT_TAB_LABEL = getOpenAgentTabLabel("mobile-client");
+
+test("side questions belong to a source, survive slow replies, and expire independently", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => vi.useRealTimers());
+  const jobs = new SideQuestions();
+  const owner = {};
+  const answer = deferred<{ response: string; synthetic: boolean }>();
+  const ask = vi.fn((_signal: AbortSignal) => answer.promise);
+  const id = jobs.start("agent", owner, ask);
+  expect(() => jobs.read("agent", {}, id, true)).toThrow("Unknown side question");
+  expect(() => jobs.read("other", owner, id)).toThrow("Unknown side question");
+  expect(() => jobs.start("agent", {}, ask)).toThrow("busy");
+  await vi.advanceTimersByTimeAsync(61_000);
+  expect(jobs.read("agent", owner, id).state).toBe("running");
+  answer.resolve({ response: "known context", synthetic: true });
+  await Promise.resolve();
+  expect(jobs.read("agent", owner, id, true)).toEqual({
+    state: "succeeded",
+    result: { response: "known context", synthetic: true },
+  });
+  expect(ask.mock.calls[0][0].aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(() => jobs.read("agent", owner, id)).toThrow("Unknown side question");
+});
+
+test.each(["cancelled", "timed_out", "disconnect"] as const)(
+  "a %s side question drops its late answer",
+  async (outcome) => {
+    vi.useFakeTimers();
+    onTestFinished(() => vi.useRealTimers());
+    const jobs = new SideQuestions();
+    const owner = {};
+    const answer = deferred<null>();
+    const ask = vi.fn((_signal: AbortSignal) => answer.promise);
+    const id = jobs.start("agent", owner, ask);
+    if (outcome === "cancelled") jobs.read("agent", owner, id, true);
+    if (outcome === "timed_out") await vi.advanceTimersByTimeAsync(300_000);
+    if (outcome === "disconnect") jobs.release(owner);
+    expect(ask.mock.calls[0][0].aborted).toBe(true);
+    answer.resolve(null);
+    await Promise.resolve();
+    if (outcome === "disconnect")
+      expect(() => jobs.read("agent", owner, id)).toThrow("Unknown side question");
+    else expect(jobs.read("agent", owner, id).state).toBe(outcome);
+  },
+);
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -13727,6 +13774,15 @@ test("idle runtime cleanup honors a provider veto and resumes the saved conversa
     safe = true;
     expect(await collect({ now })).toEqual({ collected: [], failures: [] });
     const later = new Date(now.getTime() + 61 * 60_000);
+    const owner = {};
+    const job = manager.sideQuestions.start(agent.id, owner, () => new Promise(() => {}));
+    expect(
+      manager
+        .getRuntimeCleanupCandidates()
+        .find((item) => item.agentId === agent.id)
+        ?.isEligible(),
+    ).toBe(false);
+    manager.sideQuestions.read(agent.id, owner, job, true);
     expect((await collect({ now: later })).collected).toEqual([
       { agentId: agent.id, provider: "codex", sessionId: agent.persistence?.sessionId },
     ]);
@@ -13747,7 +13803,7 @@ test("idle runtime cleanup honors a provider veto and resumes the saved conversa
 });
 
 test.each([false, true])(
-  "resuming a collected runtime shows outside turns (durable=%s)",
+  "a collected runtime keeps its timeline until Reload agent reconciles outside turns (durable=%s)",
   async (durable) => {
     const workdir = mkdtempSync(join(tmpdir(), "agent-manager-outside-turns-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -13782,7 +13838,7 @@ test.each([false, true])(
       clients: { codex: client },
       registry: storage,
       logger,
-      durableTimelineStore: durable ? new RecordingTimelineStore() : undefined,
+      timeline: durable ? createStoredAgentTimeline(openTestTimelineDatabase()) : undefined,
     });
     const collect = runtimeCleanup(manager);
     const load = (id: string) =>
@@ -13796,39 +13852,41 @@ test.each([false, true])(
 
       const later = new Date(Date.now() + 61 * 60_000);
       expect((await collect({ now: later })).collected).toHaveLength(1);
-      // The provider replays nothing: the retained projection is all there is to show.
       await load(agent.id);
-      expect(manager.getTimeline(agent.id)).toEqual(seen);
+      expect(await manager.getTimeline(agent.id)).toEqual(seen);
 
       expect(
         (await collect({ now: new Date(later.getTime() + 61 * 60_000) })).collected,
       ).toHaveLength(1);
       transcript = [...seen, ...outside];
       await load(agent.id);
-      expect(manager.getTimeline(agent.id)).toEqual(transcript);
+      expect(await manager.getTimeline(agent.id)).toEqual(seen);
+      expect(await manager.reconcileProviderHistory(agent.id)).toEqual({ kind: "appended" });
+      expect(await manager.getTimeline(agent.id)).toEqual(transcript);
       await manager.flush();
       expect((await manager.getTimelineRows(agent.id)).map((row) => row.item)).toEqual(transcript);
 
-      // Keep both retained stores when a new replay fails after yielding its first row.
+      // A failed provider read must leave the retained history intact.
       await manager.closeAgent(agent.id);
       await storage.flush();
       failReplay = true;
-      await expect(load(agent.id)).rejects.toThrow("outside history interrupted");
-      const retained = [...transcript];
-      transcript = [];
-      failReplay = false;
       await load(agent.id);
+      await expect(manager.reconcileProviderHistory(agent.id)).rejects.toThrow(
+        "outside history interrupted",
+      );
+      const retained = [...transcript];
+      failReplay = false;
       await manager.flush();
-      expect(manager.getTimeline(agent.id)).toEqual(retained);
+      expect(await manager.getTimeline(agent.id)).toEqual(retained);
       expect((await manager.getTimelineRows(agent.id)).map((row) => row.item)).toEqual(retained);
 
-      // Another native close/open replays the same canonical history, without stacking copies.
-      transcript = retained;
+      // Repeating the reload with the same provider history must not duplicate turns.
       await manager.closeAgent(agent.id);
       await storage.flush();
       await load(agent.id);
+      expect(await manager.reconcileProviderHistory(agent.id)).toEqual({ kind: "unchanged" });
       await manager.flush();
-      expect(manager.getTimeline(agent.id)).toEqual(transcript);
+      expect(await manager.getTimeline(agent.id)).toEqual(transcript);
       expect((await manager.getTimelineRows(agent.id)).map((row) => row.item)).toEqual(transcript);
     } finally {
       await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id))).catch(

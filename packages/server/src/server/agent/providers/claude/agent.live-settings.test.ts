@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
@@ -84,6 +84,50 @@ class ForegroundQuery {
     return this;
   }
 }
+
+test("side questions reuse the foreground query and keep the parent turn open", async () => {
+  const askSideQuestion = vi.fn(async () => ({
+    response: "side answer",
+    synthetic: true,
+    refusalFallback: "model",
+  }));
+  let query!: ForegroundQuery;
+  const client = new ClaudeAgentClient({
+    logger: createTestLogger(),
+    resolveBinary: async () => "/test/claude",
+    queryFactory(input) {
+      query = new ForegroundQuery(input);
+      return Object.assign(query, { askSideQuestion }) as unknown as Query;
+    },
+  });
+  const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+  const done = deferred<void>();
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => {
+    events.push(event);
+    if (event.type === "turn_completed") done.resolve();
+  });
+  try {
+    expect(session.capabilities.supportsSideQuestions).toBe(false);
+    await session.startTurn("main task");
+    expect(session.capabilities.supportsSideQuestions).toBe(true);
+    const signal = new AbortController().signal;
+    const history = [{ question: "previous", response: "earlier answer" }];
+    await expect(session.askSideQuestion?.("question", history, signal)).resolves.toEqual({
+      response: "side answer",
+      synthetic: true,
+    });
+    expect(askSideQuestion).toHaveBeenCalledExactlyOnceWith("question", { history, signal });
+    query.work.resolve();
+    await done.promise;
+    await expect(session.askSideQuestion?.("idle question", [], signal)).resolves.toMatchObject({
+      response: "side answer",
+    });
+    expect(JSON.stringify(events)).not.toContain("side answer");
+  } finally {
+    await session.close();
+  }
+});
 
 test.each(["mode", "model", "commands"] as const)(
   "a pending thinking change preserves the current turn during a %s request",

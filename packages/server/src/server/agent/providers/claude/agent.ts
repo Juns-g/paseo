@@ -1,3 +1,4 @@
+import { SideQuestionAnswerSchema, type SideQuestionExchange } from "@getpaseo/protocol/messages";
 import { setImmediate } from "node:timers/promises";
 import { ClaudeResultMeter } from "./metrics.js";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
@@ -412,6 +413,7 @@ const CLAUDE_CAPABILITIES: AgentCapabilityFlags = {
   supportsAppendSystemPrompt: true,
   supportsReasoningStream: true,
   supportsToolInvocations: true,
+  supportsSideQuestions: true,
   supportsRewindConversation: true,
   supportsRewindFiles: true,
   supportsRewindBoth: true,
@@ -2595,7 +2597,7 @@ class ClaudeContextUsageState {
 
 class ClaudeAgentSession implements AgentSession {
   readonly provider = "claude" as const;
-  readonly capabilities = CLAUDE_CAPABILITIES;
+  readonly capabilities = { ...CLAUDE_CAPABILITIES, supportsSideQuestions: false };
 
   private readonly config: ClaudeAgentConfig;
   private readonly launchEnv?: Record<string, string>;
@@ -4016,6 +4018,7 @@ class ClaudeAgentSession implements AgentSession {
 
   private detachQuery(): void {
     this.query = null;
+    this.capabilities.supportsSideQuestions = false;
     this.input = null;
     // A steer belongs to the query that accepted it. A foreground prompt can
     // already be waiting for a replacement query in startTurn().
@@ -4133,6 +4136,7 @@ class ClaudeAgentSession implements AgentSession {
         },
       );
       this.query = query;
+      this.capabilities.supportsSideQuestions = "askSideQuestion" in query;
     } finally {
       // Clear on every exit path, including a throwing queryFactory or rejected options,
       // so applyOptions does not treat the session as live-only forever.
@@ -4985,7 +4989,25 @@ class ClaudeAgentSession implements AgentSession {
     ]);
   }
 
+  askSideQuestion(question: string, history: SideQuestionExchange[], signal: AbortSignal) {
+    // SDK 0.3.326 implements the control request but omits it from Query's public declaration.
+    const query = this.query as
+      | (Query & {
+          askSideQuestion?: (
+            question: string,
+            options: { history: SideQuestionExchange[]; signal: AbortSignal },
+          ) => Promise<unknown>;
+        })
+      | null;
+    if (!query?.askSideQuestion)
+      throw new Error("Claude side question requires a live, supported query");
+    return query
+      .askSideQuestion(question, { history, signal })
+      .then((result) => (result === null ? null : SideQuestionAnswerSchema.parse(result)));
+  }
+
   private async routeSdkMessageFromPump(message: SDKMessage): Promise<void> {
+    if (message.type === "system" && message.subtype === "control_request_progress") return;
     this.observeRateLimitUsage(message);
     await this.routeSdkMessage(message);
   }

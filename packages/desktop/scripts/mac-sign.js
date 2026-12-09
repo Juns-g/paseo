@@ -55,6 +55,18 @@ function createMacSigner(deps = {}) {
             optionsForFile: (filePath) => {
               const base = opts.optionsForFile ? opts.optionsForFile(filePath) : {};
               if (!isPluginHelperPath(filePath, opts.app)) {
+                // Hardened ad-hoc processes need library validation disabled to load Electron.
+                if (
+                  opts.identity === "-" &&
+                  ["build/entitlements.mac.plist", "build/entitlements.mac.inherit.plist"].includes(
+                    base.entitlements,
+                  )
+                ) {
+                  return {
+                    ...base,
+                    entitlements: base.entitlements.replace(".plist", ".adhoc.plist"),
+                  };
+                }
                 return base;
               }
               return {

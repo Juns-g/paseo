@@ -10,6 +10,14 @@ export interface StructuredGenerationLogger {
 
 export type JsonSchema = Record<string, unknown>;
 
+export function isObjectSchemaNode({ type, properties }: JsonSchema): boolean {
+  return (
+    (properties !== null && typeof properties === "object" && !Array.isArray(properties)) ||
+    type === "object" ||
+    (Array.isArray(type) && type.includes("object"))
+  );
+}
+
 export type AgentCaller = (prompt: string) => Promise<string>;
 
 export class StructuredAgentResponseError extends Error {
@@ -329,6 +337,54 @@ function extractFirstJsonSnippet(text: string): string | null {
   return null;
 }
 
+function parseStructuredResponse<T>(
+  response: string,
+  validator: SchemaValidator<T>,
+): ReturnType<SchemaValidator<T>["validate"]> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(extractJsonFromMarkdown(response));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { ok: false, errors: [`Invalid JSON: ${message}`] };
+  }
+  return validator.validate(parsed);
+}
+
+/**
+ * Finds a number JSON.parse may have altered: an integer beyond the safe range or an overflow.
+ * Walks with an explicit stack, since a valid reply can nest deeper than the call stack allows.
+ */
+function findInexactNumber(root: unknown): string | null {
+  const stack: [unknown, string][] = [[root, ""]];
+  while (stack.length) {
+    const [value, path] = stack.pop()!;
+    if (typeof value === "number") {
+      if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))
+        return path || "(root)";
+    } else if (typeof value === "object" && value !== null) {
+      // Reverse push keeps document order; keys are escaped as in JSON Pointer.
+      const entries = Object.entries(value);
+      for (let i = entries.length - 1; i >= 0; i -= 1) {
+        const [key, item] = entries[i]!;
+        stack.push([item, `${path}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`]);
+      }
+    }
+  }
+  return null;
+}
+
+export function validateStructuredAgentResponse(
+  response: string,
+  schema: JsonSchema,
+): ReturnType<SchemaValidator<unknown>["validate"]> {
+  const result = parseStructuredResponse<unknown>(response, buildJsonSchemaValidator(schema));
+  const inexact = result.ok ? findInexactNumber(result.value) : null;
+  return inexact
+    ? { ok: false, errors: [`number outside the safe range, read rawReply: ${inexact}`] }
+    : result;
+}
+
 export async function getStructuredAgentResponse<T>(
   options: StructuredAgentResponseOptions<T>,
 ): Promise<T> {
@@ -343,22 +399,7 @@ export async function getStructuredAgentResponse<T>(
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     const response = await caller(attemptPrompt);
     lastResponse = response;
-    const jsonText = extractJsonFromMarkdown(response);
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(jsonText);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      lastErrors = [`Invalid JSON: ${message}`];
-      if (attempt === maxRetries) {
-        break;
-      }
-      attemptPrompt = buildRetryPrompt(basePrompt, lastErrors);
-      continue;
-    }
-
-    const validation = validator.validate(parsed);
+    const validation = parseStructuredResponse(response, validator);
     if (validation.ok) {
       return validation.value;
     }

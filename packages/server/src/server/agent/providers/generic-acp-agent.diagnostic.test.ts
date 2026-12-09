@@ -308,6 +308,7 @@ describe("GenericACPAgentClient diagnostics", () => {
               writeTextFile: true,
             },
             terminal: true,
+            _meta: { hermes: { backgroundTurns: 1 } },
           },
         },
         {
@@ -317,6 +318,7 @@ describe("GenericACPAgentClient diagnostics", () => {
               writeTextFile: true,
             },
             terminal: true,
+            _meta: { hermes: { backgroundTurns: 1 } },
           },
         },
       ]);

@@ -379,34 +379,27 @@ function readDarwinSipStatus(runSync) {
   return { enabled: !disabled, raw: raw || `<exit ${result.status}>` };
 }
 
-// Personal fork: local ad-hoc builds disable library validation on the main app and every
-// helper, or macOS 27.3 refuses to map the ad-hoc signed Electron Framework (f48594b0c).
-const LOCAL_ADHOC_HELPER_KEYS = [
-  "com.apple.security.cs.allow-jit",
-  "com.apple.security.cs.disable-library-validation",
-];
-
 function assertDarwinBundleEntitlements(appPath, { runSync, log }) {
   const expectedBundles = [
     {
       label: `${EXECUTABLE_NAME}.app`,
       bundlePath: appPath,
-      expectedKeys: [...LOCAL_ADHOC_HELPER_KEYS, "com.apple.security.device.audio-input"],
+      expectedKeys: ["com.apple.security.cs.allow-jit", "com.apple.security.device.audio-input"],
     },
     {
       label: `${EXECUTABLE_NAME} Helper.app`,
       bundlePath: getMacHelperBundlePath(appPath, ""),
-      expectedKeys: LOCAL_ADHOC_HELPER_KEYS,
+      expectedKeys: ["com.apple.security.cs.allow-jit"],
     },
     {
       label: `${EXECUTABLE_NAME} Helper (GPU).app`,
       bundlePath: getMacHelperBundlePath(appPath, " (GPU)"),
-      expectedKeys: LOCAL_ADHOC_HELPER_KEYS,
+      expectedKeys: ["com.apple.security.cs.allow-jit"],
     },
     {
       label: `${EXECUTABLE_NAME} Helper (Renderer).app`,
       bundlePath: getMacHelperBundlePath(appPath, " (Renderer)"),
-      expectedKeys: LOCAL_ADHOC_HELPER_KEYS,
+      expectedKeys: ["com.apple.security.cs.allow-jit"],
     },
     {
       label: `${EXECUTABLE_NAME} Helper (Plugin).app`,
@@ -517,9 +510,9 @@ function assertDarwinAdhocAddonLibraryValidation(appPath, { runSync, arch, log, 
       return;
     }
 
-    if (genericLoad.status === 0) {
+    if (!sip.enabled && genericLoad.status === 0) {
       log(
-        `Packaged desktop smoke: generic Helper loaded ad-hoc-signed pty.node because local ad-hoc builds disable library validation on every helper (SIP: ${sip.raw})`,
+        `Packaged desktop smoke: generic Helper loaded ad-hoc-signed pty.node because host SIP is disabled (${sip.raw}); Hardened Runtime flag and entitlements were verified via codesign`,
       );
       return;
     }

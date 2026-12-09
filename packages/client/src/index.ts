@@ -21,6 +21,8 @@ export type { FrameCodec } from "@getpaseo/protocol/frame-transport";
 import type { AgentPermissionResponse, JsonValue } from "@getpaseo/protocol/agent-types";
 import type {
   ActiveTurnBehavior,
+  SideQuestionExchange,
+  SideQuestionSnapshot,
   AgentSnapshotPayload,
   CreationSnapshot,
   CreateAgentRequestMessage,
@@ -512,6 +514,14 @@ export interface PaseoAgentHandle {
   readonly runtimeInfo: NonNullable<PaseoAgent["runtimeInfo"]> | null;
   readonly archivedAt: NonNullable<PaseoAgent["archivedAt"]> | null;
   readonly timeline: PaseoAgentTimelineHandle;
+  readonly sideQuestions: {
+    start(
+      question: string,
+      options?: { history?: SideQuestionExchange[] },
+    ): Promise<{ jobId: string }>;
+    get(jobId: string): Promise<SideQuestionSnapshot>;
+    cancel(jobId: string): Promise<SideQuestionSnapshot>;
+  };
   readonly backgroundWork: PaseoAgentBackgroundWorkHandle;
   readonly queue: PaseoAgentQueueHandle;
   current(): PaseoAgent | null;
@@ -1182,6 +1192,12 @@ function createAgentHandleFactory(
                 });
             }
           }),
+      },
+      sideQuestions: {
+        start: (question, options) =>
+          daemonClient.startSideQuestion(id, question, options?.history),
+        get: (jobId) => daemonClient.readSideQuestion(id, jobId),
+        cancel: (jobId) => daemonClient.readSideQuestion(id, jobId, true),
       },
       backgroundWork: {
         stop: (item, options) => daemonClient.stopAgentBackgroundWork(id, item, options),

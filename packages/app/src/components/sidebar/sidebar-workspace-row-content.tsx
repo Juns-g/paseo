@@ -150,12 +150,12 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   isCreating = false,
   isArchived = false,
   showArchiveIndicator = false,
-  isSelectionMode = false,
+  isSelectionMode,
   isBulkSelected = false,
   shortcutNumber = null,
-  showShortcutBadge = false,
+  showShortcutBadge,
   reserveIdleStatusIndicatorSpace = true,
-  titleEditor = null,
+  titleEditor,
   children,
 }: {
   workspace: SidebarWorkspaceRowSubject;

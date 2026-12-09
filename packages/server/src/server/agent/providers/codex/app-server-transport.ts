@@ -320,6 +320,31 @@ export class CodexAppServerClient {
     return this.disposed;
   }
 
+  async sideQuestionRequest(
+    method: string,
+    params: unknown,
+    signal: AbortSignal,
+  ): Promise<unknown> {
+    signal.throwIfAborted();
+    const id = this.nextId;
+    const response = this.request(method, params);
+    const cancel = () => {
+      const pending = this.pending.get(id);
+      if (!pending) return;
+      this.pending.delete(id);
+      clearTimeout(pending.timer);
+      pending.reject(signal.reason);
+      if (method === "thread/sample")
+        void this.request("thread/sample/cancel", { requestId: id }, 5_000).catch(() => {});
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      return await response;
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+  }
+
   request(method: string, params?: unknown, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unknown> {
     if (this.disposed) {
       return Promise.reject(new Error("Codex app-server client is closed"));
@@ -400,6 +425,7 @@ export class CodexAppServerClient {
       pending.reject(new CodexAppServerResponseTooLargeError(pending.method, failure.limitBytes));
       return;
     }
+    if (responseId !== undefined && Number(responseId) < this.nextId) return;
     // A lost notification or server request cannot be replayed. Fail the session,
     // including live turns with no pending RPC, rather than dropping a stream unit.
     this.terminateAfterStreamFailure(failure);

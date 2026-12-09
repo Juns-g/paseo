@@ -40,6 +40,49 @@ describe("Codex app-server transport", () => {
     },
   );
 
+  test("cancels the sample request without interrupting its parent turn", async () => {
+    const child = createCodexAppServerChildProcess();
+    const client = new CodexAppServerClient(child, createTestLogger());
+    const write = vi.spyOn(child.stdin, "write");
+    const controller = new AbortController();
+    const result = client.sideQuestionRequest(
+      "thread/sample",
+      { threadId: "parent" },
+      controller.signal,
+    );
+    controller.abort();
+    const [sample, cancel] = write.mock.calls.map(([frame]) => JSON.parse(String(frame)));
+    expect(sample).toMatchObject({ method: "thread/sample" });
+    expect(cancel).toMatchObject({
+      method: "thread/sample/cancel",
+      params: { requestId: sample.id },
+    });
+    child.stdout.write(JSON.stringify({ id: cancel.id, result: {} }) + "\n");
+    child.stdout.write(
+      JSON.stringify({ id: sample.id, error: { code: -32603, message: "sample canceled" } }) + "\n",
+    );
+    await expect(result).rejects.toBe(controller.signal.reason);
+    expect(client.hasPendingRequests()).toBe(false);
+    await client.dispose();
+  });
+
+  test("cancelling a side history read releases it without sending a parent interrupt", async () => {
+    const child = createCodexAppServerChildProcess();
+    const client = new CodexAppServerClient(child, createTestLogger());
+    const write = vi.spyOn(child.stdin, "write");
+    const controller = new AbortController();
+    const read = client.sideQuestionRequest(
+      "thread/read",
+      { threadId: "parent" },
+      controller.signal,
+    );
+    controller.abort(new DOMException("deadline", "TimeoutError"));
+    await expect(read).rejects.toBe(controller.signal.reason);
+    expect(client.hasPendingRequests()).toBe(false);
+    expect(write).toHaveBeenCalledTimes(1);
+    await client.dispose();
+  });
+
   test("closes an active transport once when stdin fails before the child exits", async () => {
     const child = createCodexAppServerChildProcess();
     const client = new CodexAppServerClient(child, createTestLogger());
@@ -306,6 +349,22 @@ describe("Codex stdout byte admission", () => {
     await client.dispose();
     child.stdout.end();
     child.stderr.end();
+  });
+
+  test("a late oversized side history reply leaves the parent transport open", async () => {
+    const child = createCodexAppServerChildProcess();
+    const client = new CodexAppServerClient(child, createTestLogger());
+    const controller = new AbortController();
+    const side = client.sideQuestionRequest("thread/read", {}, controller.signal);
+    controller.abort();
+    await expect(side).rejects.toBe(controller.signal.reason);
+    const parent = client.request("model/list");
+    const chunk = Buffer.alloc(64 * 1024, "x");
+    child.stdout.write('{"id":1,"result":"');
+    for (let index = 0; index < 2049; index++) child.stdout.write(chunk);
+    child.stdout.write('"}\n{"id":2,"result":{"data":[]}}\n');
+    await expect(parent).resolves.toEqual({ data: [] });
+    await client.dispose();
   });
 
   test("an oversized notification fails pending requests and the session", async () => {

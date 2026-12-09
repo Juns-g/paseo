@@ -15,7 +15,12 @@ import {
   type ToolPolicy,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
-import type { AgentAttachment, ProviderInstallationInspection } from "@getpaseo/protocol/messages";
+import type {
+  AgentAttachment,
+  ProviderInstallationInspection,
+  SideQuestionAnswer,
+  SideQuestionExchange,
+} from "@getpaseo/protocol/messages";
 import type {
   ProviderCatalogRefreshMode,
   ProviderInspection,
@@ -207,6 +212,7 @@ export interface AgentCapabilityFlags {
   supportsAppendSystemPrompt?: boolean;
   supportsReasoningStream: boolean;
   supportsToolInvocations: boolean;
+  supportsSideQuestions?: boolean;
   supportsRewindConversation?: boolean;
   supportsRewindFiles?: boolean;
   supportsRewindBoth?: boolean;
@@ -853,6 +859,11 @@ export interface ProviderUsageEnvironment {
 }
 
 export interface AgentSession {
+  askSideQuestion?(
+    question: string,
+    history: SideQuestionExchange[],
+    signal: AbortSignal,
+  ): Promise<SideQuestionAnswer | null>;
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
   usageSession?(): AgentUsageSession | null;
