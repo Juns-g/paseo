@@ -1,9 +1,12 @@
 import type pino from "pino";
+import type { ApnsAlertExtras } from "./permission-push.js";
 
 export interface PushPayload {
   title: string;
   body: string;
   data?: Record<string, unknown>;
+  /** Native iOS only; the Expo message never includes it. */
+  apns?: ApnsAlertExtras;
 }
 
 interface ExpoPushMessage {

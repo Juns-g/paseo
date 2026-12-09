@@ -29,6 +29,7 @@ import type { IncomingMessage, Server as HTTPServer } from "http";
 import { join } from "path";
 import { getCachedHostMachineKind } from "./host-machine-kind.js";
 import { getHostName } from "./host-name.js";
+import { buildAgentPushExtras } from "./push/permission-push.js";
 import { randomUUID } from "node:crypto";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import type { AgentManager, AgentMetricsSnapshot } from "./agent/agent-manager.js";
@@ -3185,8 +3186,18 @@ export class VoiceAssistantWebSocketServer {
     );
 
     if (plan.shouldPush) {
+      const pushPayload = {
+        ...notification,
+        apns: buildAgentPushExtras({
+          cwd: agent.cwd,
+          permissionRequest:
+            params.reason === "permission"
+              ? findLatestPermissionRequest(agent.pendingPermissions)
+              : null,
+        }),
+      };
       void this.pushNotificationSender
-        .send(notification, { kind: "agent", reason: params.reason })
+        .send(pushPayload, { kind: "agent", reason: params.reason })
         .catch((err) => {
           this.logger.warn({ err, agentId: params.agentId }, "Failed to send push notification");
         });

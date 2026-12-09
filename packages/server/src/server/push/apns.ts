@@ -135,14 +135,16 @@ export function buildApnsPayload(payload: PushPayload, kind?: NotificationKind):
     payload.body.length > MAX_BODY_CHARS
       ? `${payload.body.slice(0, MAX_BODY_CHARS - 1)}…`
       : payload.body;
+  const extras = payload.apns;
   const aps: Record<string, unknown> = {
     alert: { title: payload.title, body },
     sound: "default",
     "interruption-level": isTimeSensitive(kind, data) ? "time-sensitive" : "active",
     ...(threadId ? { "thread-id": threadId } : {}),
+    ...(extras?.category ? { category: extras.category } : {}),
   };
   const custom: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(data)) {
+  for (const [key, value] of Object.entries({ ...data, ...extras?.data })) {
     if (key !== "aps") custom[key] = value;
   }
   return JSON.stringify({ aps, ...custom });
@@ -217,6 +219,7 @@ export class ApnsService {
           pushType: "alert",
           topic: this.options.config.topic,
           body,
+          ...(payload.apns?.collapseId ? { collapseId: payload.apns.collapseId } : {}),
         });
       }),
     );
@@ -241,6 +244,7 @@ export class ApnsService {
     pushType: "alert" | "liveactivity";
     topic: string;
     body: string;
+    collapseId?: string;
   }): Promise<ApnsDeliveryResult> {
     const send = this.options.send ?? sendWithHttp2;
     const { environment, deviceToken } = input.target;
@@ -254,6 +258,7 @@ export class ApnsService {
           "apns-push-type": input.pushType,
           "apns-priority": "10",
           "content-type": "application/json",
+          ...(input.collapseId ? { "apns-collapse-id": input.collapseId } : {}),
         },
         body: input.body,
       });

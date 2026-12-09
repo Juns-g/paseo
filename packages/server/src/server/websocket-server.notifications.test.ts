@@ -271,6 +271,64 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
     expect(pushNotifications.sent).toHaveLength(1);
   });
 
+  it("adds the pending question as an actionable APNs permission", async () => {
+    const pendingQuestion = {
+      id: "toolu_question",
+      provider: "claude",
+      name: "AskUserQuestion",
+      kind: "question",
+      input: {
+        questions: [
+          {
+            question: "Deploy now?",
+            header: "Deploy",
+            options: [{ label: "Yes" }, { label: "No" }],
+            multiSelect: false,
+          },
+        ],
+      },
+    };
+    const { server, pushNotifications } = createServer({
+      getAgent: vi.fn(() => ({
+        config: { title: null },
+        cwd: "/tmp/worktree",
+        workspaceId: WORKSPACE_ID,
+        pendingPermissions: new Map([[pendingQuestion.id, pendingQuestion]]),
+      })),
+    });
+
+    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+      agentId: "agent-q",
+      provider: "claude",
+      reason: "permission",
+      attentionTimestamp: new Date(),
+    });
+
+    expect(pushNotifications.sent).toHaveLength(1);
+    expect(pushNotifications.sent[0]).toMatchObject({
+      data: { agentId: "agent-q", reason: "permission" },
+      apns: {
+        category: "paseo.question.2",
+        collapseId: "toolu_question",
+        data: {
+          cwd: "/tmp/worktree",
+          permission: {
+            requestId: "toolu_question",
+            kind: "question",
+            title: "Deploy now?",
+            options: [
+              { id: "Yes", label: "Yes" },
+              { id: "No", label: "No" },
+            ],
+            answerKey: "Deploy",
+          },
+        },
+      },
+    });
+    // The Expo-visible data never carries the permission.
+    expect(pushNotifications.sent[0]!.data).not.toHaveProperty("permission");
+  });
+
   it("uses assistant preview text for push notifications with markdown removed", async () => {
     const getLastAssistantMessage = vi.fn(
       async () => "**Done**. Updated `README.md` and [link](https://example.com).",
@@ -302,6 +360,8 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
           agentId: "agent-1",
           reason: "finished",
         },
+        // APNs-only extras; the Expo message is built from title, body and data alone.
+        apns: { data: { cwd: "/tmp/worktree" } },
       },
     ]);
     expect(getLastAssistantMessage).toHaveBeenCalledWith("agent-1");
@@ -397,6 +457,8 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
             agentId: "agent-no-heartbeat",
             reason: "error",
           },
+          // The fake agent has no cwd.
+          apns: { data: { cwd: undefined } },
         },
         kind: { kind: "agent", reason: "error" },
       },
