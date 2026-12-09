@@ -1,4 +1,5 @@
 import { createPrivateKey, sign, type KeyObject } from "node:crypto";
+import { lookup } from "node:dns";
 import { readFile } from "node:fs/promises";
 import http2 from "node:http2";
 import type pino from "pino";
@@ -298,7 +299,11 @@ const REQUEST_TIMEOUT_MS = 15_000;
 function getSession(origin: string): http2.ClientHttp2Session {
   const existing = sessions.get(origin);
   if (existing && !existing.closed && !existing.destroyed) return existing;
-  const session = http2.connect(origin);
+  // IPv4: on hosts with a broken IPv6 route Node picks the AAAA record and the TLS handshake hangs
+  // (seen on a Mac mini: curl falls back, node:http2 does not). APNs is reachable over IPv4.
+  const session = http2.connect(origin, {
+    lookup: (hostname, options, callback) => lookup(hostname, { ...options, family: 4 }, callback),
+  });
   // Pushes are sparse; never keep the daemon alive for this socket.
   session.unref();
   const forget = () => {
