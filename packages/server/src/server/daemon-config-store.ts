@@ -603,6 +603,10 @@ function withNormalizedProvidersShownModels(
   );
 }
 
+export interface DaemonPasswordReloadOwner {
+  reloadFromPersisted(persistedHash: string | undefined): { changed: boolean };
+}
+
 export class DaemonConfigStore {
   private mutations: Promise<unknown> = Promise.resolve();
   private current: MutableDaemonConfig;
@@ -615,6 +619,7 @@ export class DaemonConfigStore {
   private readonly reloadSource: DaemonConfigReloadSource | undefined;
   private readonly startupPersisted: PersistedConfig;
   private readonly speechOwner: SpeechSettingsOwner | undefined;
+  private passwordOwner?: DaemonPasswordReloadOwner;
   private listeners?: ReturnType<typeof createDaemonListeners>;
   private lastKnownPersisted: PersistedConfig;
 
@@ -768,6 +773,20 @@ export class DaemonConfigStore {
     this.listeners = listeners;
   }
 
+  public attachPasswordOwner(owner: DaemonPasswordReloadOwner): void {
+    this.passwordOwner = owner;
+  }
+
+  public persistAuthPasswordHash(hash: string | null): Promise<void> {
+    return this.enqueue(async () => {
+      const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
+      const nextPersisted = applyAuthPasswordHashToPersisted(persisted, hash);
+      const knownNext = applyAuthPasswordHashToPersisted(this.lastKnownPersisted, hash);
+      await savePersistedConfigAsync(this.paseoHome, nextPersisted, this.logger);
+      this.lastKnownPersisted = knownNext;
+    });
+  }
+
   public setTailscaleEnabled(
     enabled: boolean,
     localEndpoint: string | undefined,
@@ -849,9 +868,18 @@ export class DaemonConfigStore {
     });
     const listenChange = await this.listeners?.apply(resolved.listen ?? persisted.daemon?.listen);
     if (listenChange?.applied) appliedPaths.push("daemon.listen");
+    const passwordOverrideControlled = resolved.overrideControlledPaths.some((owner) =>
+      pathBelongsTo("daemon.auth.password", owner),
+    );
+    const passwordChange =
+      this.passwordOwner && !passwordOverrideControlled
+        ? this.passwordOwner.reloadFromPersisted(persisted.daemon?.auth?.password)
+        : null;
+    if (passwordChange?.changed) appliedPaths.push("daemon.auth.password");
     const restartRequiredPaths = compactOwnedPaths(
       diffPaths(this.startupPersisted, persisted).filter((path) => {
         if (path === "daemon.listen" && listenChange) return false;
+        if (this.passwordOwner && pathBelongsTo(path, "daemon.auth.password")) return false;
         if (path === "$schema" || path === "version") return false;
         if (RELOADABLE_PATHS.some((owner) => pathBelongsTo(path, owner))) return false;
         if (this.speechOwner && SPEECH_PERSISTED_PATHS.some((owner) => pathBelongsTo(path, owner)))
@@ -1012,6 +1040,7 @@ export class DaemonConfigStore {
         patch,
         removeProviders,
         persistRelayEnabled: this.relayEnabledMutable,
+        pluginsBeforePatch: this.current.plugins ?? {},
       });
     const nextPersisted = merge(persisted);
     const knownNext = merge(this.lastKnownPersisted);
@@ -1020,13 +1049,35 @@ export class DaemonConfigStore {
   }
 }
 
+function applyAuthPasswordHashToPersisted(
+  persisted: PersistedConfig,
+  hash: string | null,
+): PersistedConfig {
+  const nextDaemon: NonNullable<PersistedConfig["daemon"]> = { ...persisted.daemon };
+  if (hash !== null) {
+    nextDaemon.auth = { ...nextDaemon.auth, password: hash };
+  } else if (nextDaemon.auth) {
+    const { password: _removed, ...restAuth } = nextDaemon.auth;
+    if (Object.keys(restAuth).length > 0) {
+      nextDaemon.auth = restAuth;
+    } else {
+      delete nextDaemon.auth;
+    }
+  }
+  const { daemon: _prevDaemon, ...restPersisted } = persisted;
+  return Object.keys(nextDaemon).length > 0
+    ? { ...restPersisted, daemon: nextDaemon }
+    : restPersisted;
+}
+
 function mergeMutablePatchIntoPersistedConfig(params: {
   persisted: PersistedConfig;
   patch: Omit<SupportedMutableConfigPatch, "removeProviders">;
   removeProviders: readonly string[];
   persistRelayEnabled: boolean;
+  pluginsBeforePatch: PluginSources;
 }): PersistedConfig {
-  const { persisted, patch, removeProviders, persistRelayEnabled } = params;
+  const { persisted, patch, removeProviders, persistRelayEnabled, pluginsBeforePatch } = params;
   const daemon = mergeMutableDaemonPatch(persisted.daemon, patch, persistRelayEnabled);
   const agents = mergeMutableAgentPatch(persisted.agents, patch, removeProviders);
   const withSpeech = patch.features
@@ -1035,10 +1086,38 @@ function mergeMutablePatchIntoPersistedConfig(params: {
   return {
     ...withSpeech,
     ...(patch.pluginsEnabled !== undefined ? { pluginsEnabled: patch.pluginsEnabled } : {}),
-    ...(patch.plugins !== undefined ? { plugins: patch.plugins } : {}),
+    ...(patch.plugins !== undefined
+      ? {
+          plugins: applyChangedPluginEntries({
+            persisted: persisted.plugins,
+            before: pluginsBeforePatch,
+            after: patch.plugins,
+          }),
+        }
+      : {}),
     ...(daemon ? { daemon } : { daemon: undefined }),
     ...(agents ? { agents } : { agents: undefined }),
   } as PersistedConfig;
+}
+
+type PluginSources = NonNullable<MutableDaemonConfig["plugins"]>;
+
+// The daemon never reloads plugin entries from config.json, so its copy can be stale. Writing only
+// the entries this patch changed keeps entries other writers put on disk until the next restart.
+function applyChangedPluginEntries(params: {
+  persisted: PersistedConfig["plugins"];
+  before: PluginSources;
+  after: PluginSources;
+}): PluginSources {
+  const { persisted, before, after } = params;
+  const next: PluginSources = { ...persisted };
+  for (const [pluginId, source] of Object.entries(after)) {
+    if (!isEqualValue(before[pluginId], source)) next[pluginId] = source;
+  }
+  for (const pluginId of Object.keys(before)) {
+    if (!(pluginId in after)) delete next[pluginId];
+  }
+  return next;
 }
 
 function mergeMutableAgentPatch(
