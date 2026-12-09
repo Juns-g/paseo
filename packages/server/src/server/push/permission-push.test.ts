@@ -97,6 +97,7 @@ describe("actionable permission pushes", () => {
       }),
     );
     expect(payload.aps.category).toBe("paseo.question.2");
+    expect(payload.aps.alert.body.endsWith("\n1. Postgres\n2. SQLite")).toBe(true);
     expect(payload.permission).toEqual({
       requestId: "toolu_01ABC",
       kind: "question",

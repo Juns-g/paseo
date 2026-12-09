@@ -131,11 +131,9 @@ const MAX_BODY_CHARS = 1000;
 export function buildApnsPayload(payload: PushPayload, kind?: NotificationKind): string {
   const data = payload.data ?? {};
   const threadId = resolveThreadId(data);
-  const body =
-    payload.body.length > MAX_BODY_CHARS
-      ? `${payload.body.slice(0, MAX_BODY_CHARS - 1)}…`
-      : payload.body;
   const extras = payload.apns;
+  const full = extras?.bodySuffix ? `${payload.body}\n${extras.bodySuffix}` : payload.body;
+  const body = full.length > MAX_BODY_CHARS ? `${full.slice(0, MAX_BODY_CHARS - 1)}…` : full;
   const aps: Record<string, unknown> = {
     alert: { title: payload.title, body },
     sound: "default",

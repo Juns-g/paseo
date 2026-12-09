@@ -8,6 +8,11 @@ export interface ApnsAlertExtras {
   category?: string;
   /** `apns-collapse-id`: a later push with the same ID replaces this one on the device. */
   collapseId?: string;
+  /**
+   * Appended to the alert body. The iOS buttons are titled 选项 1…N (categories are registered
+   * ahead of time), so the body lists what each number means.
+   */
+  bodySuffix?: string;
   /** Extra top-level custom keys, beside `PushPayload.data`. */
   data?: Record<string, unknown>;
 }
@@ -122,6 +127,9 @@ export function buildAgentPushExtras(input: {
   return {
     data: { cwd: input.cwd, ...(permission ? { permission } : {}) },
     ...(permission ? { category: permissionCategory(permission) } : {}),
+    ...(permission?.options?.length
+      ? { bodySuffix: permission.options.map((o, i) => `${i + 1}. ${o.label}`).join("\n") }
+      : {}),
     // APNs rejects collapse IDs over 64 bytes.
     ...(permission && Buffer.byteLength(permission.requestId) <= 64
       ? { collapseId: permission.requestId }
