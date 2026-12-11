@@ -3,7 +3,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import { archivedMarkStyles, archivedRowRecedes } from "@/components/archived-mark";
-import { ProjectIconView } from "@/components/project-icon-view";
+import { projectIconInitial, ProjectIconView } from "@/components/project-icon-view";
 import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import { densityIconBox, densityIconProps } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
@@ -13,7 +13,6 @@ import {
   type ProjectStatusBadgeContent,
   type ProjectStatusBadgeDotBucket,
 } from "@/utils/project-status-badge-content";
-import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-display-name";
 import { getStatusDotColor } from "@/utils/status-dot-color";
 import {
   STATUS_INDICATOR_ALERT_SIZE,
@@ -121,8 +120,7 @@ export function ProjectStatusIndicator({
   archived?: boolean;
   testID?: string;
 }) {
-  const initialStr = projectIconPlaceholderLabelFromDisplayName(displayName);
-  const placeholderInitial = (Array.from(initialStr)[0] || "").toUpperCase();
+  const placeholderInitial = projectIconInitial(displayName);
   // A row that's still starting up and a row that's working are both "busy", and at this size
   // there's no room to draw the difference — so `loading` just resolves to the running bucket
   // and they share one badge.
