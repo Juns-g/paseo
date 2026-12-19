@@ -157,6 +157,7 @@ describe("daemon doctor checks", () => {
       passwordSet: false,
     };
     expect(statuses(healthy({ files })).credentials).toBe("warn");
+    expect(statuses(healthy({ files: { ...files, ownerEndpoint: true } })).credentials).toBe("ok");
     const stopped = buildDoctorReport(healthy({ files, instance: null })).checks.find(
       (check) => check.id === "credentials",
     );

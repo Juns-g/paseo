@@ -1,4 +1,4 @@
-import { readPaseoConfig } from "./paseo-config-file.js";
+import type { ProjectConfigStore } from "./paseo-config-file.js";
 import { type PaseoMetadataGeneration } from "@getpaseo/protocol/paseo-config-schema";
 
 export type MetadataConfigKey = "title" | "branchName" | "commitMessage" | "pullRequest";
@@ -26,6 +26,7 @@ export interface BuildMetadataPromptOptions {
   trailing?: string;
   hostInstructions?: string;
   workspaceGitService?: RepoRootResolver;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
 }
 
 export async function buildMetadataPrompt(options: BuildMetadataPromptOptions): Promise<string> {
@@ -68,7 +69,7 @@ function renderHostInstructions(
 }
 
 async function readProjectMetadataOverrides(
-  options: Pick<BuildMetadataPromptOptions, "cwd" | "workspaceGitService">,
+  options: Pick<BuildMetadataPromptOptions, "cwd" | "workspaceGitService" | "projectConfigStore">,
 ): Promise<PaseoMetadataGeneration | undefined> {
   let repoRoot = options.cwd;
   if (options.workspaceGitService) {
@@ -79,7 +80,7 @@ async function readProjectMetadataOverrides(
     }
   }
   try {
-    const result = await readPaseoConfig(repoRoot);
+    const result = await options.projectConfigStore.read(repoRoot);
     return result.ok ? result.config?.metadataGeneration : undefined;
   } catch {
     return undefined;

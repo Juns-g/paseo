@@ -95,7 +95,9 @@ async function collectLocalFacts(
     files: {
       daemonKeypair: await exists(path.join(home, "daemon-keypair.json")),
       serverId: await exists(path.join(home, "server-id")),
-      localCredential: await exists(path.join(home, "local-credential")),
+      ownerEndpoint: Boolean(instance?.ownerEndpoint),
+      localCredential:
+        !instance?.ownerEndpoint && (await exists(path.join(home, "local-credential"))),
       passwordSet: Boolean(persisted.daemon?.auth?.password),
     },
     apns: await inspectApns(persisted.daemon?.apns, config.apns ?? null),
@@ -206,7 +208,7 @@ function probeRelay(relay: {
 
 async function readLastRelayEvent(home: string): Promise<DoctorFacts["relayLastEvent"]> {
   try {
-    const handle = await open(daemonLogPath(home), "r");
+    const handle = await open(await daemonLogPath(home), "r");
     try {
       const { size } = await handle.stat();
       const length = Math.min(size, LOG_TAIL_BYTES);

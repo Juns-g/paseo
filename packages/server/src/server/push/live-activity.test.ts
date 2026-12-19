@@ -1,9 +1,9 @@
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import path from "node:path";
 import pino from "pino";
-import { afterEach, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import type { ApnsRequest } from "./apns.js";
 import { createPushNotifications } from "./index.js";
@@ -289,14 +289,8 @@ describe("attachLiveActivityUpdates", () => {
 });
 
 describe("push notifications with Live Activity tokens", () => {
-  const homes: string[] = [];
-  afterEach(() => {
-    for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
-  });
-
   function setup(status = 200) {
-    const home = mkdtempSync(path.join(tmpdir(), "paseo-live-activity-"));
-    homes.push(home);
+    const home = createTempDirSync("paseo-live-activity-");
     const filePath = path.join(home, "push-tokens.json");
     const requests: ApnsRequest[] = [];
     const alertDeliveries: string[][] = [];

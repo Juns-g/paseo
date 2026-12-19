@@ -1,9 +1,9 @@
 import { generateKeyPairSync, verify } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import path from "node:path";
 import pino from "pino";
-import { afterEach, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import {
   ApnsJwtCache,
@@ -207,14 +207,8 @@ describe("ApnsService", () => {
 });
 
 describe("push notifications with APNs tokens", () => {
-  const homes: string[] = [];
-  afterEach(() => {
-    for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
-  });
-
   test("stores APNs tokens canonically, ignores malformed ones and routes kind to delivery", async () => {
-    const home = mkdtempSync(path.join(tmpdir(), "paseo-apns-"));
-    homes.push(home);
+    const home = createTempDirSync("paseo-apns-");
     const filePath = path.join(home, "push-tokens.json");
     const deliveries: unknown[] = [];
     const push = createPushNotifications({
@@ -250,8 +244,7 @@ describe("push notifications with APNs tokens", () => {
   });
 
   test("without an APNs config, APNs tokens are kept and only Expo tokens are sent", async () => {
-    const home = mkdtempSync(path.join(tmpdir(), "paseo-apns-"));
-    homes.push(home);
+    const home = createTempDirSync("paseo-apns-");
     const expoBodies: unknown[] = [];
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {

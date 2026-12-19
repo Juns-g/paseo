@@ -1,9 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import path from "node:path";
 import { generateKeyPairSync } from "node:crypto";
 import pino from "pino";
-import { afterEach, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import type { AgentPermissionRequest } from "../agent/agent-sdk-types.js";
 import { ApnsService, buildApnsPayload, type ApnsRequest } from "./apns.js";
@@ -234,14 +233,8 @@ describe("Expo path", () => {
 });
 
 describe("without APNs configuration", () => {
-  const homes: string[] = [];
-  afterEach(() => {
-    for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
-  });
-
   test("an actionable push skips APNs tokens and reaches Expo unchanged", async () => {
-    const home = mkdtempSync(path.join(tmpdir(), "paseo-permission-push-"));
-    homes.push(home);
+    const home = createTempDirSync("paseo-permission-push-");
     const expoBodies: unknown[] = [];
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {

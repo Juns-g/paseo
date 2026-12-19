@@ -52,6 +52,7 @@ export interface DoctorFacts {
   files: {
     daemonKeypair: boolean;
     serverId: boolean;
+    ownerEndpoint?: boolean;
     localCredential: boolean;
     passwordSet: boolean;
   } | null;
@@ -242,16 +243,17 @@ function credentialsCheck(facts: DoctorFacts): DoctorCheck {
   const title = "Pairing and credentials";
   if (!facts.files)
     return { id: "credentials", title, status: "skip", detail: "Remote target; not checked." };
-  const { daemonKeypair, serverId, localCredential, passwordSet } = facts.files;
+  const { daemonKeypair, serverId, ownerEndpoint, localCredential, passwordSet } = facts.files;
   const present = (name: string, value: boolean) => `${name} ${value ? "present" : "missing"}`;
-  // The daemon writes the local credential at startup and deletes it on stop.
+  // Only pre-IPC daemons issue a local credential.
   const running = facts.instance?.alive === true;
+  const access = ownerEndpoint
+    ? "owner IPC configured"
+    : present("CLI local credential", localCredential);
   const detail = [
     present("daemon keypair", daemonKeypair),
     present("server id", serverId),
-    running
-      ? present("CLI local credential", localCredential)
-      : "CLI local credential not checked (daemon stopped)",
+    running ? access : "CLI local credential not checked (daemon stopped)",
     `password ${passwordSet ? "set" : "not set"}`,
   ].join(", ");
   if (!daemonKeypair || !serverId)
@@ -262,7 +264,7 @@ function credentialsCheck(facts: DoctorFacts): DoctorCheck {
       detail: `${detail}.`,
       fix: "Start the daemon once to create its identity, then pair again with `paseo daemon pair`.",
     };
-  if (running && !localCredential && !passwordSet)
+  if (running && !ownerEndpoint && !localCredential && !passwordSet)
     return {
       id: "credentials",
       title,

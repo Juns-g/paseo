@@ -157,6 +157,67 @@ export type SidebarWorkspaceRowSubject = Pick<
   | "prHint"
 >;
 
+// A selection checkbox while selecting, the project icon on rows that sit outside their project's
+// group, and the workspace status otherwise. A workspace with no project has no icon to show.
+function WorkspaceRowLeadingVisual({
+  workspaceLabel,
+  workspace,
+  isSelectionMode,
+  isBulkSelected,
+  leadingProjectName,
+  leadingProjectIconDataUri,
+  backdrop,
+  isLoading,
+  isArchived,
+  reserveIdleStatusIndicatorSpace,
+}: {
+  workspace: SidebarWorkspaceRowSubject;
+  workspaceLabel: string;
+  isSelectionMode: boolean;
+  isBulkSelected: boolean;
+  leadingProjectName: string | null;
+  leadingProjectIconDataUri: string | null;
+  backdrop: SidebarSurfaceBackdrop;
+  isLoading: boolean;
+  isArchived: boolean;
+  reserveIdleStatusIndicatorSpace: boolean;
+}) {
+  if (isSelectionMode) {
+    return (
+      <WorkspaceSelectionCheckbox checked={isBulkSelected} workspaceKey={workspace.workspaceKey} />
+    );
+  }
+  if (leadingProjectName && workspace.projectViewKey !== null) {
+    const leadingIdentity = resolveLeadingProjectIdentity({
+      workspaceKey: workspace.workspaceKey,
+      workspaceLabel,
+      leadingProjectName,
+      leadingProjectIconDataUri,
+      projectViewKey: workspace.projectViewKey,
+    });
+    return (
+      <ProjectStatusIndicator
+        iconDataUri={leadingProjectIconDataUri}
+        displayName={leadingIdentity.displayName}
+        projectViewKey={leadingIdentity.projectViewKey}
+        statusBucket={workspace.statusBucket}
+        backdrop={backdrop}
+        loading={isLoading}
+        archived={isArchived}
+        testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
+      />
+    );
+  }
+  return (
+    <WorkspaceStatusIndicator
+      bucket={workspace.statusBucket}
+      workspaceKind={workspace.workspaceKind}
+      loading={isLoading}
+      reserveIdleSpace={reserveIdleStatusIndicatorSpace}
+    />
+  );
+}
+
 export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowContent({
   workspace,
   hostBadge,
@@ -169,12 +230,12 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   isCreating = false,
   isArchived = false,
   showArchiveIndicator = false,
-  isSelectionMode,
+  isSelectionMode = false,
   isBulkSelected = false,
   shortcutNumber = null,
-  showShortcutBadge,
+  showShortcutBadge = false,
   reserveIdleStatusIndicatorSpace = true,
-  titleEditor,
+  titleEditor = null,
   children,
 }: {
   workspace: SidebarWorkspaceRowSubject;
@@ -218,45 +279,23 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
     isArchiving: showArchiveIndicator,
   });
 
-  let leadingVisual: ReactNode;
-  if (isSelectionMode) {
-    leadingVisual = (
-      <WorkspaceSelectionCheckbox checked={isBulkSelected} workspaceKey={workspace.workspaceKey} />
-    );
-  } else if (leadingProjectName) {
-    const leadingIdentity = resolveLeadingProjectIdentity({
-      workspace,
-      workspaceLabel,
-      leadingProjectName,
-      leadingProjectIconDataUri,
-    });
-    leadingVisual = (
-      <ProjectStatusIndicator
-        iconDataUri={leadingProjectIconDataUri}
-        displayName={leadingIdentity.displayName}
-        projectViewKey={leadingIdentity.projectViewKey}
-        statusBucket={workspace.statusBucket}
-        backdrop={backdrop}
-        loading={isLoading}
-        archived={isArchived}
-        testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
-      />
-    );
-  } else {
-    leadingVisual = (
-      <WorkspaceStatusIndicator
-        bucket={workspace.statusBucket}
-        workspaceKind={workspace.workspaceKind}
-        loading={isLoading}
-        reserveIdleSpace={reserveIdleStatusIndicatorSpace}
-      />
-    );
-  }
-
   return (
     <View style={styles.workspaceRowContent}>
       <View style={styles.workspaceRowMain}>
-        <View style={leadingStyle}>{leadingVisual}</View>
+        <View style={leadingStyle}>
+          <WorkspaceRowLeadingVisual
+            workspaceLabel={workspaceLabel}
+            workspace={workspace}
+            isSelectionMode={isSelectionMode}
+            isBulkSelected={isBulkSelected}
+            leadingProjectName={leadingProjectName}
+            leadingProjectIconDataUri={leadingProjectIconDataUri}
+            backdrop={backdrop}
+            isLoading={isLoading}
+            isArchived={isArchived}
+            reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
+          />
+        </View>
         <View style={styles.workspaceContentColumn}>
           <View style={styles.workspaceTitleRow}>
             {titleEditor ? (
@@ -300,7 +339,6 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   );
 });
 
-/** How the row's state weighs its title, leading visual and meta line. */
 interface LeadingProjectIdentity {
   displayName: string;
   projectViewKey: string;
@@ -308,25 +346,28 @@ interface LeadingProjectIdentity {
 
 /** Without a project icon, the monogram falls back to the workspace's own label and key. */
 function resolveLeadingProjectIdentity({
-  workspace,
+  projectViewKey,
+  workspaceKey,
   workspaceLabel,
   leadingProjectName,
   leadingProjectIconDataUri,
 }: {
-  workspace: SidebarWorkspaceRowSubject;
+  workspaceKey: string;
+  projectViewKey: string;
   workspaceLabel: string;
   leadingProjectName: string;
   leadingProjectIconDataUri: string | null | undefined;
 }): LeadingProjectIdentity {
   if (leadingProjectIconDataUri) {
-    return { displayName: leadingProjectName, projectViewKey: workspace.projectViewKey };
+    return { displayName: leadingProjectName, projectViewKey };
   }
   return {
     displayName: workspaceLabel || leadingProjectName,
-    projectViewKey: workspace.workspaceKey || workspace.projectViewKey,
+    projectViewKey: workspaceKey || projectViewKey,
   };
 }
 
+/** How the row's state weighs its title, leading visual and meta line. */
 function useRowTextStyles({
   isHovered,
   isBulkSelected,
