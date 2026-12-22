@@ -1180,6 +1180,50 @@ describe("session authorization permissions", () => {
       },
     ]);
   });
+
+  test("does not wake a side question target when write permission is revoked during scope lookup", async () => {
+    const messages: SessionOutboundMessage[] = [];
+    const lookupStarted = deferred<void>();
+    const releaseLookup = deferred<void>();
+    const prepareSideQuestion = vi.fn(async () => undefined);
+    const startSideQuestion = vi.fn();
+    const workspaceRegistry = { get: vi.fn(), listAll: async () => [] };
+    const session = createSessionForTest({
+      messages,
+      agentManager: { getAgent: () => null, prepareSideQuestion, startSideQuestion },
+      agentStorage: {
+        get: async () => {
+          lookupStarted.resolve();
+          await releaseLookup.promise;
+          return { cwd: process.cwd() };
+        },
+      },
+      workspaceRegistry,
+    });
+    await session.applyScope({ pathPrefixes: [process.cwd()] });
+    const request = session.handleMessage({
+      type: "agent.side_question.start.request",
+      requestId: "revoked-side-question",
+      agentId: "sleeping-agent",
+      question: "side question",
+    });
+    await lookupStarted.promise;
+    session.setPermissions(["workspace.read"]);
+    releaseLookup.resolve();
+    await request;
+
+    expect(prepareSideQuestion).not.toHaveBeenCalled();
+    expect(startSideQuestion).not.toHaveBeenCalled();
+    expect(messages).toContainEqual({
+      type: "rpc_error",
+      payload: {
+        requestId: "revoked-side-question",
+        requestType: "agent.side_question.start.request",
+        error: "Session is not authorized to start a side question",
+        code: "handler_error",
+      },
+    });
+  });
 });
 
 describe("project command-center RPCs", () => {

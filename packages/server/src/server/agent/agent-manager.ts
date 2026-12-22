@@ -3194,6 +3194,9 @@ export class AgentManager {
     },
   ): Promise<ManagedAgent> {
     const handle = toAgentPersistenceHandle(this.getRegisteredProviderIds(), record.persistence);
+    if (record.archivedAt && (options?.purpose === "interactive" || !handle)) {
+      throw new Error(`Agent is archived: ${record.id}`);
+    }
     if (handle) {
       return this.resumeStoredRecordUnlocked(record, handle, {
         purpose: options?.purpose,

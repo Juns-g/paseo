@@ -366,4 +366,46 @@ describe("push notifications with Live Activity tokens", () => {
     await push.sendLiveActivity(update("update"));
     expect(storedTokens()).toEqual([]);
   });
+
+  test.each(["update", "end"] as const)(
+    "Live Activity %s respects each token's hidePreviews",
+    async (event) => {
+      const { push, requests } = setup();
+      const privateHex = "cd".repeat(32);
+      push.renew(LA_TOKEN, { hidePreviews: false });
+      push.renew(`apns-la:sandbox:${AGENT_ID}:${privateHex}`, { hidePreviews: true });
+      const state = {
+        ...update(event).contentState,
+        status: event === "end" ? ("error" as const) : ("waiting" as const),
+        agentTitle: "Project checkout",
+        detail: "Pending approval for the checkout",
+      };
+
+      await push.sendLiveActivity({ ...update(event), contentState: state });
+
+      const aps = { event, timestamp: 1, ...(event === "end" ? { "dismissal-date": 901 } : {}) };
+      expect(
+        requests.map(({ path: devicePath, body }) => ({
+          path: devicePath,
+          body: JSON.parse(body),
+        })),
+      ).toEqual([
+        { path: `/3/device/${HEX}`, body: { aps: { ...aps, "content-state": state } } },
+        {
+          path: `/3/device/${privateHex}`,
+          body: {
+            aps: {
+              ...aps,
+              "content-state": {
+                status: state.status,
+                agentTitle: "Paseo",
+                hostName: "",
+                updatedAt: 1,
+              },
+            },
+          },
+        },
+      ]);
+    },
+  );
 });

@@ -2887,6 +2887,7 @@ class ClaudeAgentSession implements AgentSession {
       this.claudeSessionId = handle.sessionId;
       this.persistence = handle;
       this.historySessionId = handle.sessionId;
+      this.capabilities.supportsSideQuestions = true;
       this.promptSnapshot = readClaudePromptSnapshot(
         handle.metadata?.claudePromptSnapshot,
         handle.sessionId,
@@ -5481,9 +5482,10 @@ class ClaudeAgentSession implements AgentSession {
     ]);
   }
 
-  askSideQuestion(question: string, history: SideQuestionExchange[], signal: AbortSignal) {
+  async askSideQuestion(question: string, history: SideQuestionExchange[], signal: AbortSignal) {
     // SDK 0.3.326 implements the control request but omits it from Query's public declaration.
-    const query = this.query as
+    const query = (this.query ??
+      (this.capabilities.supportsSideQuestions ? await this.ensureQuery() : null)) as
       | (Query & {
           askSideQuestion?: (
             question: string,
@@ -5493,9 +5495,9 @@ class ClaudeAgentSession implements AgentSession {
       | null;
     if (!query?.askSideQuestion)
       throw new Error("Claude side question requires a live, supported query");
-    return query
-      .askSideQuestion(question, { history, signal })
-      .then((result) => (result === null ? null : SideQuestionAnswerSchema.parse(result)));
+    signal.throwIfAborted();
+    const result = await query.askSideQuestion(question, { history, signal });
+    return result === null ? null : SideQuestionAnswerSchema.parse(result);
   }
 
   private async routeSdkMessageFromPump(message: SDKMessage): Promise<void> {

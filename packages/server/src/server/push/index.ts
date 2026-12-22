@@ -162,9 +162,11 @@ export function createPushNotifications(options: {
       await Promise.all(deliveries);
     },
     async sendLiveActivity(update) {
-      const targets = store.getActiveTokens().flatMap((token) => {
+      const targets = store.getActiveSubscriptions().flatMap(({ token, preferences }) => {
         const parsed = isLiveActivityToken(token) ? parseLiveActivityToken(token) : null;
-        return parsed?.activityId === update.activityId ? [{ token, target: parsed }] : [];
+        return parsed?.activityId === update.activityId
+          ? [{ token, target: parsed, hidePreviews: preferences?.hidePreviews }]
+          : [];
       });
       if (targets.length === 0) return;
       if (!apns) {
@@ -178,12 +180,19 @@ export function createPushNotifications(options: {
         return;
       }
       const body = buildLiveActivityPayload(update);
+      const { status, updatedAt } = update.contentState;
+      const redactedBody = buildLiveActivityPayload({
+        ...update,
+        contentState: { status, updatedAt, agentTitle: "Paseo", hostName: "" },
+      });
       options.logger.info(
         { activityId: update.activityId, event: update.event, tokenCount: targets.length },
         "Sending Live Activity push",
       );
       await Promise.all(
-        targets.map(({ token, target }) => apns.sendLiveActivity({ token, target, body })),
+        targets.map(({ token, target, hidePreviews }) =>
+          apns.sendLiveActivity({ token, target, body: hidePreviews ? redactedBody : body }),
+        ),
       );
       if (update.event === "end") {
         for (const { token } of targets) store.revokeToken(token);

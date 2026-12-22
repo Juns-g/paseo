@@ -6911,8 +6911,20 @@ export class Session {
   ): Promise<void> {
     const owner = source ?? this;
     const { agentId, requestId } = msg;
+    const disconnected = () => this.isCleanedUp || (source && !this.clientSources.has(source));
     try {
       if (msg.type === "agent.side_question.start.request") {
+        const target = this.authorization.hasScope()
+          ? await this.scopeResolver.getAgent(agentId)
+          : undefined;
+        if (disconnected()) return;
+        if (
+          !this.authorization.allowsInbound(msg) ||
+          (this.authorization.hasScope() &&
+            (!target || !this.scopeResolver.allowsLocationSync(target)))
+        ) {
+          throw new Error("Session is not authorized to start a side question");
+        }
         const history = msg.history ?? [];
         await this.agentManager.prepareSideQuestion(
           agentId,
@@ -6920,7 +6932,7 @@ export class Session {
           history,
           this.currentCaller(),
         );
-        if (this.isCleanedUp || (source && !this.clientSources.has(source))) return;
+        if (disconnected()) return;
         if (
           !this.authorization.allowsInbound(msg) ||
           (this.authorization.hasScope() && !this.scopeResolver.allowsAgentIdSync(agentId))
