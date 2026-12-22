@@ -118,7 +118,7 @@ Use `send()` for fire-and-forget delivery. Use `run()` when your program needs t
 
 ## Ask a side question
 
-A loaded root Claude or Codex agent can answer a question using its current context while idle or running. Check `agent.capabilities?.supportsSideQuestions` after `refresh()`. The question and answer stay out of the parent conversation.
+A root Claude or Codex agent can answer a question using its current context. `start()` loads an asleep agent without starting a foreground turn. Archived agents stay asleep. Check `agent.capabilities?.supportsSideQuestions` after `refresh()`. The question and answer stay out of the parent conversation.
 
 ```ts
 const side = agent.sideQuestions;
@@ -131,7 +131,7 @@ while (snapshot.state === "running") {
 if (snapshot.state === "succeeded") console.log(snapshot.result.response);
 ```
 
-Pass earlier side exchanges as `{ history: [{ question, response }] }` to `start`. One side question can run per agent. Use `side.cancel(jobId)` to cancel it. A terminal snapshot is available on the same connection for up to five minutes. Disconnecting releases the job.
+Pass earlier side exchanges as `{ history: [{ question, response }] }` to `start`. One side question can run per agent. Use `side.cancel(jobId)` to cancel it. A terminal snapshot is available on the same connection for up to five minutes. Disconnecting releases the job. In a plugin RPC handler, keep all three calls within the same invocation because the caller-scoped connection closes when the handler returns.
 
 ## Find and continue existing agents
 

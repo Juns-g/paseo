@@ -1091,35 +1091,77 @@ describe("speech provider config normalization", () => {
 });
 
 test.each([
-  ["goose", "goose"],
-  ["goose", "/opt/bin/goose"],
-])("migrates the legacy %s entry and preserves command overrides (%s acp)", (provider, binary) => {
-  const command = [binary, "acp"];
-  const overrides = {
-    enabled: false,
-    label: `My ${provider}`,
-    env: { PROVIDER_ENV: "value" },
-    models: [{ id: "primary", label: "Primary" }],
-    additionalModels: [{ id: "secondary", label: "Secondary" }],
-  };
-  const parsed = PersistedConfigSchema.parse({
-    agents: {
-      providers: {
-        [provider]: { ...overrides, extends: "acp", description: "Old description", command },
+  ["goose", ["goose", "acp"], true],
+  ["goose", ["/opt/bin/goose", "acp"], false],
+  ["mistral-vibe", ["vibe-acp"], true],
+  ["mistral-vibe", ["/opt/bin/vibe-acp"], false],
+] as const)(
+  "migrates the legacy %s entry and preserves command overrides (%j)",
+  (provider, command, isDefaultCommand) => {
+    const overrides = {
+      enabled: false,
+      label: `My ${provider}`,
+      env: { PROVIDER_ENV: "value" },
+      models: [{ id: "primary", label: "Primary" }],
+      additionalModels: [{ id: "secondary", label: "Secondary" }],
+    };
+    const parsed = PersistedConfigSchema.parse({
+      agents: {
+        providers: {
+          [provider]: { ...overrides, extends: "acp", description: "Old description", command },
+        },
       },
-    },
-  });
-  expect(parsed.agents?.providers?.[provider]).toEqual({
-    ...overrides,
-    ...(binary === provider ? {} : { command }),
-  });
+    });
+    expect(parsed.agents?.providers?.[provider]).toEqual({
+      ...overrides,
+      ...(isDefaultCommand ? {} : { command }),
+    });
+  },
+);
+
+test("loadPersistedConfig normalizes legacy mistral-vibe ACP entry in memory without rewriting config.json on disk", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "paseo-config-vibe-migration-"));
+  try {
+    const originalRaw =
+      JSON.stringify(
+        {
+          agents: {
+            providers: {
+              "mistral-vibe": {
+                extends: "acp",
+                label: "Mistral Vibe",
+                description: "Mistral's open-source coding assistant",
+                command: ["vibe-acp"],
+                env: { VIBE_HOME: "/custom/vibe" },
+              },
+            },
+          },
+        },
+        null,
+        2,
+      ) + "\n";
+    writeFileSync(path.join(home, "config.json"), originalRaw, { mode: 0o600 });
+
+    const loaded = loadPersistedConfig(home);
+    expect(loaded.agents?.providers?.["mistral-vibe"]).toEqual({
+      label: "Mistral Vibe",
+      env: { VIBE_HOME: "/custom/vibe" },
+    });
+    // Disk file remains untouched so rolling back to an older daemon preserves extends: "acp".
+    expect(readFileSync(path.join(home, "config.json"), "utf8")).toBe(originalRaw);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
-test("keeps legacy extends:acp Hermes entries on the generic ACP provider", () => {
-  const entry = { extends: "acp", label: "Hermes", command: ["hermes", "acp"] };
-  const parsed = PersistedConfigSchema.parse({ agents: { providers: { hermes: entry } } });
-  expect(parsed.agents?.providers?.hermes).toEqual(entry);
-});
+test.each(["hermes", "/opt/bin/hermes"])(
+  "keeps legacy extends:acp Hermes with %s on generic ACP",
+  (binary) => {
+    const entry = { extends: "acp", label: "Hermes", command: [binary, "acp"] };
+    const parsed = PersistedConfigSchema.parse({ agents: { providers: { hermes: entry } } });
+    expect(parsed.agents?.providers?.hermes).toEqual(entry);
+  },
+);
 
 describe("retired fork HTTP metadata config", () => {
   test("discards only inference while preserving native metadata providers", () => {

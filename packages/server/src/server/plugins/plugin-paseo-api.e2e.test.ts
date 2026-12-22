@@ -19,6 +19,7 @@ import { createTempDir } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import type { AgentSession } from "../agent/agent-sdk-types.js";
 
 test.each(["React Native", "native"])(
   "provider readiness works with %s AbortController",
@@ -137,11 +138,11 @@ export default function contribute(server: PluginServerContext) {
     return { agentIds: result.entries.map((entry) => entry.agent.id) };
   });
   server.handle(defineRpc({
-    name: "side", input: z.object({ agentId: z.string(), jobId: z.string().optional(), cancel: z.boolean().optional() }), output: z.string(),
-  }), async ({ agentId, jobId, cancel }, { paseo }) => {
+    name: "side", input: z.object({ agentId: z.string() }), output: z.object({ running: z.string(), cancelled: z.string() }),
+  }), async ({ agentId }, { paseo }) => {
     const side = paseo.agents.ref(agentId).sideQuestions;
-    if (!jobId) return (await side.start("Ask the provider")).jobId;
-    return (cancel ? await side.cancel(jobId) : await side.get(jobId)).state;
+    const { jobId } = await side.start("Ask the provider");
+    return { running: (await side.get(jobId)).state, cancelled: (await side.cancel(jobId)).state };
   });
   server.handle(append, ({ agentId, status }, { paseo }) =>
     paseo.agents.ref(agentId).timeline.append({
@@ -170,10 +171,9 @@ export default function contribute(server: PluginServerContext) {
 }`,
   );
 
-  const pi = createTestAgentClient("pi");
-  const createSession = pi.createSession.bind(pi);
-  pi.createSession = async (...args) => {
-    const session = await createSession(...args);
+  let turns = 0;
+  const pi = createTestAgentClient("pi", { onStartTurn: () => turns++ });
+  const withSideQuestions = (session: AgentSession) => {
     session.capabilities.supportsSideQuestions = true;
     session.askSideQuestion = (_question, _history, signal) =>
       new Promise((resolve) =>
@@ -181,6 +181,10 @@ export default function contribute(server: PluginServerContext) {
       );
     return session;
   };
+  const createSession = pi.createSession.bind(pi);
+  const resumeSession = pi.resumeSession.bind(pi);
+  pi.createSession = async (...args) => withSideQuestions(await createSession(...args));
+  pi.resumeSession = async (...args) => withSideQuestions(await resumeSession(...args));
   const daemon = await createTestPaseoDaemon({ agentClients: { ...createTestAgentClients(), pi } });
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
@@ -211,13 +215,18 @@ export default function contribute(server: PluginServerContext) {
       agentIds: expect.arrayContaining([Reflect.get(created, "agentId")]),
     });
     const agentId = Reflect.get(created, "agentId");
-    const jobId = await client.invokePluginRpc("paseo-api", "side", { agentId });
-    await expect(client.invokePluginRpc("paseo-api", "side", { agentId, jobId })).resolves.toBe(
-      "running",
-    );
-    await expect(
-      client.invokePluginRpc("paseo-api", "side", { agentId, jobId, cancel: true }),
-    ).resolves.toBe("cancelled");
+    await expect(client.invokePluginRpc("paseo-api", "side", { agentId })).resolves.toEqual({
+      running: "running",
+      cancelled: "cancelled",
+    });
+    await daemon.daemon.agentManager.closeAgent(agentId);
+    expect(daemon.daemon.agentManager.getAgent(agentId)).toBeNull();
+    const turnsBeforeSideQuestion = turns;
+    const { jobId } = await client.startSideQuestion(agentId, "Ask the asleep agent");
+    expect(await client.readSideQuestion(agentId, jobId, true)).toMatchObject({
+      state: "cancelled",
+    });
+    expect(turns).toBe(turnsBeforeSideQuestion);
     await expect(
       client.invokePluginRpc("paseo-api", "append", { agentId, status: "running" }),
     ).resolves.toEqual({ seq: expect.any(Number), epoch: expect.any(String) });
@@ -267,6 +276,11 @@ export default function contribute(server: PluginServerContext) {
     expect(agents.entries.map((entry) => entry.agent.id)).toContain(
       Reflect.get(created, "agentId"),
     );
+    await client.archiveAgent(agentId);
+    await expect(client.startSideQuestion(agentId, "Ask the archived agent")).rejects.toThrow(
+      "Side question requires a loaded session",
+    );
+    expect(daemon.daemon.agentManager.getAgent(agentId)).toBeNull();
   } finally {
     await client.close().catch(() => undefined);
     await daemon.close();
@@ -453,8 +467,8 @@ export default function contribute(server: PluginServerContext) {
   const nameWaiters = new Map<string, (name: string) => void>();
   let reconnected = Promise.resolve();
   let release: (() => Promise<void>) | undefined;
-  server.handle(defineRpc({ name: "observe", input: z.object({}), output: z.string() }), async (_, { paseo }) => {
-    const { subscription } = await paseo.workspaces.list({ subscribe: {} });
+  server.handle(defineRpc({ name: "observe", input: z.object({}), output: z.string() }), async () => {
+    const { subscription } = await server.paseo.workspaces.list({ subscribe: {} });
     subscription.subscribe({
       snapshot: (snapshot) => {
         const id = snapshot.subscriptionId!;
@@ -482,9 +496,9 @@ export default function contribute(server: PluginServerContext) {
     return names.includes(name) ? name : new Promise<string>((resolve) => nameWaiters.set(name, resolve));
   });
   server.handle(defineRpc({ name: "state", input: z.object({}), output: z.object({ snapshots: z.array(z.string()), names: z.array(z.string()) }) }), () => ({ snapshots, names }));
-  server.handle(defineRpc({ name: "probe", input: z.object({}), output: z.object({ pid: z.number(), projectIds: z.array(z.string()) }) }), async (_, { paseo }) => {
+  server.handle(defineRpc({ name: "probe", input: z.object({}), output: z.object({ pid: z.number(), projectIds: z.array(z.string()) }) }), async () => {
     await reconnected;
-    return { pid: process.pid, projectIds: (await paseo.projects.list()).projects.map((project) => project.projectId) };
+    return { pid: process.pid, projectIds: (await server.paseo.projects.list()).projects.map((project) => project.projectId) };
   });
   server.handle(defineRpc({ name: "release", input: z.object({}), output: z.null() }), async () => {
     await release?.();
@@ -493,15 +507,15 @@ export default function contribute(server: PluginServerContext) {
   server.handle(defineRpc({ name: "disconnect", input: z.object({}), output: z.null() }), () => new Promise((resolve) => {
     // Inject a protocol violation through real IPC. The real daemon closes the
     // active socket, and the worker's normal transport must observe that close.
-    function closed(message: { type: string }) {
-      if (message.type !== "paseo_close") return;
+    function closed(message: { type: string; callScopeId?: string }) {
+      if (message.type !== "paseo_close" || message.callScopeId !== undefined) return;
       process.off("message", closed);
       resolve(null);
     }
     process.on("message", closed);
     reconnected = new Promise<void>((connected) => {
-      function ready(message: { type: string; data?: unknown }) {
-        if (message.type !== "paseo_frame" || typeof message.data !== "string") return;
+      function ready(message: { type: string; data?: unknown; callScopeId?: string }) {
+        if (message.type !== "paseo_frame" || message.callScopeId !== undefined || typeof message.data !== "string") return;
         const frame = JSON.parse(message.data);
         if (frame.type !== "session" || frame.message.type !== "status" || frame.message.payload.status !== "server_info") return;
         process.off("message", ready);

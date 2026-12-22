@@ -116,7 +116,7 @@ if (first.status === "idle") {
 
 ## 向会话旁问 {#ask-a-side-question}
 
-已加载的 Claude 或 Codex 根会话可在空闲或运行中回答当前上下文的问题。调用 `refresh()` 后可查看 `agent.capabilities?.supportsSideQuestions`。旁问及答案独立于主会话历史。
+Claude 或 Codex 根会话可以基于当前上下文回答旁问。`start()` 会加载休眠会话但不启动前台回合，已归档会话不会被唤醒。调用 `refresh()` 后可查看 `agent.capabilities?.supportsSideQuestions`。旁问及答案独立于主会话历史。
 
 ```ts
 const side = agent.sideQuestions;
@@ -129,7 +129,7 @@ while (snapshot.state === "running") {
 if (snapshot.state === "succeeded") console.log(snapshot.result.response);
 ```
 
-可向 `start` 传入 `{ history: [{ question, response }] }` 接续此前的旁问。一个会话同时只能运行一个旁问，可用 `side.cancel(jobId)` 取消。结果在发起连接上最多保留五分钟，断开该连接即释放作业。
+可向 `start` 传入 `{ history: [{ question, response }] }` 接续此前的旁问。一个会话同时只能运行一个旁问，可用 `side.cancel(jobId)` 取消。结果在发起连接上最多保留五分钟，断开该连接即释放作业。在插件 RPC 中，发起、查询和取消要在同一次调用内执行，因为处理函数返回后会关闭该连接。
 
 ## 查找并继续已有 Agent {#find-and-continue-existing-agents}
 
