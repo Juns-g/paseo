@@ -1154,11 +1154,14 @@ test("loadPersistedConfig normalizes legacy mistral-vibe ACP entry in memory wit
   }
 });
 
-test("keeps legacy extends:acp Hermes entries on the generic ACP provider", () => {
-  const entry = { extends: "acp", label: "Hermes", command: ["hermes", "acp"] };
-  const parsed = PersistedConfigSchema.parse({ agents: { providers: { hermes: entry } } });
-  expect(parsed.agents?.providers?.hermes).toEqual(entry);
-});
+test.each(["hermes", "/opt/bin/hermes"])(
+  "keeps legacy extends:acp Hermes with %s on generic ACP",
+  (binary) => {
+    const entry = { extends: "acp", label: "Hermes", command: [binary, "acp"] };
+    const parsed = PersistedConfigSchema.parse({ agents: { providers: { hermes: entry } } });
+    expect(parsed.agents?.providers?.hermes).toEqual(entry);
+  },
+);
 
 describe("retired fork HTTP metadata config", () => {
   test("discards only inference while preserving native metadata providers", () => {

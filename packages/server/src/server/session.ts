@@ -6973,6 +6973,49 @@ export class Session {
     }
   }
 
+  private async handleSideQuestionStart(
+    msg: Extract<SessionInboundMessage, { type: "agent.side_question.start.request" }>,
+    source: object | undefined,
+    pluginOwner: object | undefined,
+  ): Promise<void> {
+    const { agentId, requestId } = msg;
+    const owner = pluginOwner ?? source ?? this;
+    const disconnected = () => this.isCleanedUp || (source && !this.clientSources.has(source));
+    const canStart = () =>
+      this.authorization.allowsInbound(msg) &&
+      (!(source instanceof PluginSessionSocket) || source.getSideQuestionOwner?.() === pluginOwner);
+    const target = this.authorization.hasScope()
+      ? await this.scopeResolver.getAgent(agentId)
+      : undefined;
+    if (disconnected()) return;
+    if (
+      !canStart() ||
+      (this.authorization.hasScope() && (!target || !this.scopeResolver.allowsLocationSync(target)))
+    ) {
+      throw new Error("Session is not authorized to start a side question");
+    }
+    const history = msg.history ?? [];
+    await this.agentManager.prepareSideQuestion(
+      agentId,
+      msg.question,
+      history,
+      this.currentCaller(),
+    );
+    if (disconnected()) return;
+    if (
+      !canStart() ||
+      (this.authorization.hasScope() && !this.scopeResolver.allowsAgentIdSync(agentId))
+    ) {
+      throw new Error("Session is not authorized to start a side question");
+    }
+    const jobId = this.agentManager.startSideQuestion(agentId, owner, msg.question, history);
+    if (!pluginOwner) this.sideQuestionSources.add(owner);
+    this.emitForSource(
+      { type: "agent.side_question.start.response", payload: { requestId, jobId } },
+      source,
+    );
+  }
+
   private async handleSideQuestion(
     msg: Extract<SessionInboundMessage, { type: `agent.side_question.${string}` }>,
     source?: object,
@@ -6981,20 +7024,10 @@ export class Session {
     try {
       const pluginOwner =
         source instanceof PluginSessionSocket ? source.getSideQuestionOwner?.() : undefined;
-      const owner = pluginOwner ?? source ?? this;
       if (msg.type === "agent.side_question.start.request") {
-        const jobId = this.agentManager.startSideQuestion(
-          agentId,
-          owner,
-          msg.question,
-          msg.history ?? [],
-        );
-        if (!pluginOwner) this.sideQuestionSources.add(owner);
-        this.emitForSource(
-          { type: "agent.side_question.start.response", payload: { requestId, jobId } },
-          source,
-        );
+        await this.handleSideQuestionStart(msg, source, pluginOwner);
       } else {
+        const owner = pluginOwner ?? source ?? this;
         const cancel = msg.type === "agent.side_question.cancel.request";
         const snapshot = this.agentManager.sideQuestions.read(agentId, owner, msg.jobId, cancel);
         this.emitForSource(

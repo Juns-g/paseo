@@ -246,6 +246,32 @@ test("side question operations require an agent inside the session scope", async
   }
 });
 
+test("scopes side-question operations to the target agent's workspace", async () => {
+  const resolver = makeTestResolver(
+    new SessionAuthorization(["workspace.write"], { workspaceIds: ["allowed"] }),
+    { getAgent: async (id) => ({ workspaceId: id, cwd: "/repo" }) },
+  );
+  for (const agentId of ["allowed", "excluded"]) {
+    const request = { requestId: "request", agentId };
+    for (const result of await Promise.all([
+      checkInboundScope(
+        { ...request, type: "agent.side_question.start.request", question: "Why?" },
+        resolver,
+      ),
+      checkInboundScope(
+        { ...request, type: "agent.side_question.get.request", jobId: "job" },
+        resolver,
+      ),
+      checkInboundScope(
+        { ...request, type: "agent.side_question.cancel.request", jobId: "job" },
+        resolver,
+      ),
+    ])) {
+      expect(result.allowed).toBe(agentId === "allowed");
+    }
+  }
+});
+
 describe("an unavailable ownership lookup", () => {
   const root = path.resolve("/srv/owned");
   const inside = path.join(root, "src");

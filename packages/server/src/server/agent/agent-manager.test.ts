@@ -40,6 +40,12 @@ import {
 } from "./providers/codex-app-server-agent.js";
 import { spawnProcess } from "../../utils/spawn.js";
 import { createFakeCodexAppServer } from "./providers/codex/test-utils/fake-app-server.js";
+import { ClaudeAgentClient } from "./providers/claude/agent.js";
+import {
+  createInitMessage,
+  createQueryFactoryForTurns,
+  createSuccessResult,
+} from "./providers/claude/test-utils/query-factory.js";
 import { CopilotACPAgentClient } from "./providers/copilot-acp-agent.js";
 import { OpenCodeRuntimeClient } from "./providers/opencode/runtime-client.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
@@ -14487,6 +14493,7 @@ test("idle runtime cleanup honors a provider veto and resumes the saved conversa
     expect((await collect({ now: later })).collected).toEqual([
       { agentId: agent.id, provider: "codex", sessionId: agent.persistence?.sessionId },
     ]);
+    expect(() => manager.sideQuestions.read(agent.id, owner, job)).toThrow("Unknown side question");
     expect(manager.getAgent(agent.id)).toBeNull();
     const resumed = await ensureAgentLoaded(agent.id, {
       agentManager: manager,
@@ -14501,6 +14508,61 @@ test("idle runtime cleanup honors a provider veto and resumes the saved conversa
     await storage.flush();
     rmSync(workdir, { recursive: true, force: true });
   }
+});
+
+test("a sleeping Claude session answers /btw after resuming without a new foreground turn", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-manager-claude-side-question-"));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const sessionId = "00000000-0000-4000-8000-000000000329";
+  const queryFactory = createQueryFactoryForTurns([
+    [createInitMessage(sessionId), createSuccessResult({ session_id: sessionId })],
+  ]);
+  const result = { response: "side answer", synthetic: true };
+  const askSideQuestion = vi.fn(async () => result);
+  const claude = new ClaudeAgentClient({
+    logger,
+    resolveBinary: async () => "/test/claude",
+    resolveVersion: async () => "2.1.292",
+    queryFactory: (input) => Object.assign(queryFactory(input), { askSideQuestion }),
+  });
+  vi.spyOn(claude, "isAvailable").mockResolvedValue(true);
+  const manager = new AgentManager({ clients: { claude }, registry: storage, logger });
+  onTestFinished(async () => {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    await manager.flush();
+    await storage.flush();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  const agent = await manager.createAgent({ provider: "claude", cwd }, undefined, {
+    workspaceId: undefined,
+    env: { CLAUDE_CONFIG_DIR: join(cwd, ".claude") },
+  });
+  await manager.runAgent(agent.id, "main question");
+  await manager.flush();
+  expect((await storage.get(agent.id))?.persistence?.sessionId).toBe(sessionId);
+  await manager.closeAgent(agent.id);
+  expect(manager.getAgent(agent.id)).toBeNull();
+
+  await manager.prepareSideQuestion(agent.id, "side question", []);
+  const timeline = await manager.getTimeline(agent.id);
+  expect(queryFactory.mock.calls).toHaveLength(1);
+  const owner = {};
+  const job = manager.startSideQuestion(agent.id, owner, "side question", []);
+  await vi.waitFor(() =>
+    expect(manager.sideQuestions.read(agent.id, owner, job)).toEqual({
+      state: "succeeded",
+      result,
+    }),
+  );
+  expect(queryFactory.mock.calls).toHaveLength(2);
+  expect(queryFactory.mock.lastCall?.[0].options.resume).toBe(sessionId);
+  expect(askSideQuestion).toHaveBeenCalledExactlyOnceWith("side question", {
+    history: [],
+    signal: expect.any(AbortSignal),
+  });
+  await manager.flush();
+  expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+  expect(await manager.getTimeline(agent.id)).toEqual(timeline);
 });
 
 test.each([false, true])(
@@ -14709,6 +14771,49 @@ test("applyAgentConfig rejects an archived agent without resuming it", async () 
     await storage.flush().catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });
   }
+});
+
+test("a side question cannot start a Codex session archived after preflight", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-manager-side-question-archive-"));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const codex = createTestAgentClient("codex");
+  const createSession = vi.spyOn(codex, "createSession");
+  const resumeSession = vi.spyOn(codex, "resumeSession");
+  const manager = new AgentManager({ clients: { codex }, registry: storage, logger });
+  onTestFinished(async () => {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    await manager.flush();
+    await storage.flush();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+    workspaceId: undefined,
+  });
+  await manager.closeAgent(agent.id);
+  const record = (await storage.get(agent.id))!;
+  await storage.upsert({ ...record, persistence: null });
+  const preflight = deferred<void>();
+  const continuePreflight = deferred<void>();
+  const get = storage.get.bind(storage);
+  vi.spyOn(storage, "get").mockImplementationOnce(async (id) => {
+    const activeRecord = await get(id);
+    preflight.resolve();
+    await continuePreflight.promise;
+    return activeRecord;
+  });
+
+  const question = manager.prepareSideQuestion(agent.id, "side question", []);
+  await preflight.promise;
+  try {
+    await manager.archiveAgent(agent.id);
+  } finally {
+    continuePreflight.resolve();
+  }
+
+  await expect(question).rejects.toThrow(`Agent is archived: ${agent.id}`);
+  expect(createSession).toHaveBeenCalledTimes(1);
+  expect(resumeSession).not.toHaveBeenCalled();
+  expect(manager.getAgent(agent.id)).toBeNull();
 });
 
 test("a stored-only archive waits for an in-flight resume and then closes it", async () => {

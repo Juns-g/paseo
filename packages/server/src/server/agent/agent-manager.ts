@@ -2828,6 +2828,45 @@ export class AgentManager {
     };
   }
 
+  async prepareSideQuestion(
+    agentId: string,
+    question: string,
+    history: SideQuestionExchange[],
+    caller?: DaemonCaller,
+  ): Promise<void> {
+    if (
+      !question.trim() ||
+      Buffer.byteLength(question) > 8192 ||
+      history.reduce(
+        (n, entry) => n + Buffer.byteLength(entry.question) + Buffer.byteLength(entry.response),
+        0,
+      ) > 32768
+    )
+      throw new Error("Invalid side question or history");
+    const agent = this.agents.get(agentId);
+    if (agent && !this.historySessions.has(agent.session)) return;
+    const storage = this.requireRegistry();
+    const stored = await storage.get(agentId);
+    if (!stored || stored.internal || stored.archivedAt || stored.labels[PARENT_AGENT_ID_LABEL]) {
+      throw new Error("Side question requires a loaded session");
+    }
+    const adapter = this.adapterOf(stored.provider);
+    if (
+      !stored.lastCapabilities?.supportsSideQuestions &&
+      adapter !== "claude" &&
+      adapter !== "codex"
+    ) {
+      throw new Error("Side questions unsupported");
+    }
+    await ensureAgentLoaded(agentId, {
+      agentManager: this,
+      agentStorage: storage,
+      purpose: "interactive",
+      caller,
+      logger: this.logger,
+    });
+  }
+
   startSideQuestion(
     agentId: string,
     owner: object,
@@ -2845,15 +2884,6 @@ export class AgentManager {
     const session = agent.session;
     if (!session.capabilities.supportsSideQuestions || !session.askSideQuestion)
       throw new Error("Side questions unsupported");
-    if (
-      !question.trim() ||
-      Buffer.byteLength(question) > 8192 ||
-      history.reduce(
-        (n, entry) => n + Buffer.byteLength(entry.question) + Buffer.byteLength(entry.response),
-        0,
-      ) > 32768
-    )
-      throw new Error("Invalid side question or history");
     const ask = session.askSideQuestion.bind(session);
     return this.sideQuestions.start(agent.id, owner, (signal) => ask(question, history, signal));
   }
@@ -3222,6 +3252,9 @@ export class AgentManager {
     },
   ): Promise<ManagedAgent> {
     const handle = toAgentPersistenceHandle(this.getRegisteredProviderIds(), record.persistence);
+    if (record.archivedAt && (options?.purpose === "interactive" || !handle)) {
+      throw new Error(`Agent is archived: ${record.id}`);
+    }
     if (handle) {
       return this.resumeStoredRecordUnlocked(record, handle, {
         purpose: options?.purpose,
@@ -4550,8 +4583,8 @@ export class AgentManager {
     const agent = this.requireAgent(agentId);
     await this.drainSessionEvents(agentId);
     if (options?.canClose && !options.canClose()) return null;
-    this.sideQuestions.release(agentId);
     this.runtimeClosingSessions.add(agent.session);
+    this.sideQuestions.release(agentId);
     // Retain ownership until shutdown succeeds. A failed close may still own a
     // native writer, so publishing a resumable closed snapshot would orphan it.
     try {

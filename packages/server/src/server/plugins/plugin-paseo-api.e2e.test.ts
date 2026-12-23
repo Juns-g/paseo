@@ -20,6 +20,7 @@ import { createTempDir } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import type { AgentSession } from "../agent/agent-sdk-types.js";
 
 test.each(["React Native", "native"])(
   "provider readiness works with %s AbortController",
@@ -171,10 +172,9 @@ export default function contribute(server: PluginServerContext) {
 }`,
   );
 
-  const pi = createTestAgentClient("pi");
-  const createSession = pi.createSession.bind(pi);
-  pi.createSession = async (...args) => {
-    const session = await createSession(...args);
+  let turns = 0;
+  const pi = createTestAgentClient("pi", { onStartTurn: () => turns++ });
+  const withSideQuestions = (session: AgentSession) => {
     session.capabilities.supportsSideQuestions = true;
     session.askSideQuestion = (_question, _history, signal) =>
       new Promise((resolve) =>
@@ -182,6 +182,10 @@ export default function contribute(server: PluginServerContext) {
       );
     return session;
   };
+  const createSession = pi.createSession.bind(pi);
+  const resumeSession = pi.resumeSession.bind(pi);
+  pi.createSession = async (...args) => withSideQuestions(await createSession(...args));
+  pi.resumeSession = async (...args) => withSideQuestions(await resumeSession(...args));
   const daemon = await createTestPaseoDaemon({ agentClients: { ...createTestAgentClients(), pi } });
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
@@ -234,6 +238,14 @@ export default function contribute(server: PluginServerContext) {
     await expect(
       client.invokePluginRpc("paseo-api", "side", { agentId, jobId, cancel: true }),
     ).resolves.toBe("cancelled");
+    await daemon.daemon.agentManager.closeAgent(agentId);
+    expect(daemon.daemon.agentManager.getAgent(agentId)).toBeNull();
+    const turnsBeforeSideQuestion = turns;
+    const { jobId: resumedJobId } = await client.startSideQuestion(agentId, "Ask the asleep agent");
+    expect(await client.readSideQuestion(agentId, resumedJobId, true)).toMatchObject({
+      state: "cancelled",
+    });
+    expect(turns).toBe(turnsBeforeSideQuestion);
     await expect(
       client.invokePluginRpc("paseo-api", "append", { agentId, status: "running" }),
     ).resolves.toEqual({ seq: expect.any(Number), epoch: expect.any(String) });
@@ -283,6 +295,11 @@ export default function contribute(server: PluginServerContext) {
     expect(agents.entries.map((entry) => entry.agent.id)).toContain(
       Reflect.get(created, "agentId"),
     );
+    await client.archiveAgent(agentId);
+    await expect(client.startSideQuestion(agentId, "Ask the archived agent")).rejects.toThrow(
+      "Side question requires a loaded session",
+    );
+    expect(daemon.daemon.agentManager.getAgent(agentId)).toBeNull();
   } finally {
     await client.close().catch(() => undefined);
     await daemon.close();

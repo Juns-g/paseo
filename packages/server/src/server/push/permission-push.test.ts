@@ -1,8 +1,10 @@
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import path from "node:path";
 import { generateKeyPairSync } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import pino from "pino";
 import { describe, expect, test } from "vitest";
+import { DEFAULT_NOTIFICATION_PREFERENCES } from "@getpaseo/protocol/notification-preferences";
 
 import type { AgentPermissionRequest } from "../agent/agent-sdk-types.js";
 import { ApnsService, buildApnsPayload, type ApnsRequest } from "./apns.js";
@@ -198,6 +200,59 @@ describe("actionable permission pushes", () => {
     );
     expect(requests[0]!.headers["apns-collapse-id"]).toBe("toolu_01ABC");
     expect(JSON.parse(requests[0]!.body).permission.requestId).toBe("toolu_01ABC");
+  });
+
+  test("hidePreviews removes the APNs action, option labels and paths for only that device", async () => {
+    const home = createTempDirSync("paseo-permission-private-push-");
+    const keyPath = path.join(home, "key.p8");
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    writeFileSync(keyPath, privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
+    const requests: ApnsRequest[] = [];
+    const push = createPushNotifications({
+      logger: pino({ level: "silent" }),
+      filePath: path.join(home, "push-tokens.json"),
+      apns: { keyPath, keyId: "KEY123", teamId: "TEAM456", topic: "page.juns.paseo" },
+      apnsSend: async (apnsRequest) => {
+        requests.push(apnsRequest);
+        return { status: 200, body: "" };
+      },
+    });
+    const fullToken = "ab".repeat(32);
+    const privateToken = "cd".repeat(32);
+    push.renew(`apns:sandbox:${fullToken}`);
+    push.renew(`apns:sandbox:${privateToken}`, {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      hidePreviews: true,
+    });
+    await push.send(
+      {
+        title: "Agent needs permission",
+        body: "Choose a database",
+        data: AGENT_DATA,
+        apns: buildAgentPushExtras({
+          cwd: "/repo",
+          permissionRequest: request({ kind: "question", input: question(["Postgres", "SQLite"]) }),
+        }),
+      },
+      { kind: "agent", reason: "permission" },
+    );
+    const bodyFor = (token: string) =>
+      JSON.parse(requests.find((item) => item.path === `/3/device/${token}`)!.body);
+    expect(bodyFor(fullToken)).toMatchObject({
+      aps: { category: "paseo.question.2" },
+      permission: { requestId: "toolu_01ABC", options: [{ id: "Postgres" }, { id: "SQLite" }] },
+      cwd: "/repo",
+    });
+    expect(bodyFor(privateToken)).toEqual({
+      aps: {
+        alert: { title: "Agent needs permission", body: "Open Paseo to view." },
+        sound: "default",
+        "interruption-level": "time-sensitive",
+        "thread-id": "agentId:agent-1",
+      },
+      serverId: "srv",
+      agentId: "agent-1",
+    });
   });
 });
 
