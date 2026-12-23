@@ -23,6 +23,7 @@ import {
   type LiveActivityUpdate,
 } from "./live-activity.js";
 import { PushService, type PushPayload } from "./push-service.js";
+import { redactPushPayload } from "./redact.js";
 import { PushTokenStore } from "./token-store.js";
 
 export type { PushPayload };
@@ -35,6 +36,7 @@ const PUSH_TOKEN_LEASE_MS = 48 * 60 * 60 * 1000;
 // tokens registered without explicit preferences retain the pre-v0.18 push filter.
 const LEGACY_PUSH_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   enabled: true,
+  hidePreviews: false,
   events: {
     agentPermission: true,
     agentError: false,
@@ -125,21 +127,39 @@ export function createPushNotifications(options: {
       const subscriptions = store
         .getActiveSubscriptions()
         .filter((entry) => !isLiveActivityToken(entry.token));
-      const tokens = subscriptions
-        .filter((entry) => {
-          const preferences =
-            entry.preferences !== undefined
-              ? normalizeNotificationPreferences(entry.preferences)
-              : LEGACY_PUSH_NOTIFICATION_PREFERENCES;
-          return kind ? shouldDeliverNotification(preferences, kind) : preferences.enabled;
-        })
-        .map((entry) => entry.token);
+      const fullTokens: string[] = [];
+      const redactedTokens: string[] = [];
+      for (const entry of subscriptions) {
+        const preferences =
+          entry.preferences !== undefined
+            ? normalizeNotificationPreferences(entry.preferences)
+            : LEGACY_PUSH_NOTIFICATION_PREFERENCES;
+        const eligible = kind ? shouldDeliverNotification(preferences, kind) : preferences.enabled;
+        if (!eligible) continue;
+        if (preferences.hidePreviews) {
+          redactedTokens.push(entry.token);
+        } else {
+          fullTokens.push(entry.token);
+        }
+      }
       options.logger.info(
-        { tokenCount: tokens.length, activeTokenCount: subscriptions.length, kind },
+        {
+          tokenCount: fullTokens.length + redactedTokens.length,
+          fullTokenCount: fullTokens.length,
+          redactedTokenCount: redactedTokens.length,
+          activeTokenCount: subscriptions.length,
+          kind,
+        },
         "Sending push notification",
       );
-      if (tokens.length === 0) return;
-      await deliver(tokens, payload, kind);
+      const deliveries: Promise<void>[] = [];
+      if (fullTokens.length > 0) {
+        deliveries.push(deliver(fullTokens, payload, kind));
+      }
+      if (redactedTokens.length > 0) {
+        deliveries.push(deliver(redactedTokens, redactPushPayload(payload, kind), kind));
+      }
+      await Promise.all(deliveries);
     },
     async sendLiveActivity(update) {
       const targets = store.getActiveTokens().flatMap((token) => {
