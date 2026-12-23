@@ -408,6 +408,7 @@ import type { PermissionRequirement } from "./authorization/operation-permission
 import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { PluginAccessRequirement, PluginCallOrigin } from "@getpaseo/plugin/server";
 import { PluginAccessDeniedError } from "./plugins/runtime.js";
+import { PluginSessionSocket } from "./plugins/session-socket.js";
 import type { PluginRpcCaller } from "./plugins/index.js";
 import { resolvePluginActorAccount } from "./plugins/access-audit.js";
 import { EMPTY_PLUGIN_ORIGIN, type DaemonCaller } from "./authorization/index.js";
@@ -1093,6 +1094,7 @@ export class Session {
     { owner: OwnedSubscription; agentIds: Set<string> }
   >();
   private readonly sideQuestionSources = new Set<object>();
+  private readonly pluginQuestionOwners = new Map<object, Map<string, object>>();
   private readonly clientSources = new Map<
     object,
     {
@@ -1897,7 +1899,13 @@ export class Session {
   }
 
   private releaseSideQuestions(source: object): void {
-    if (this.sideQuestionSources.delete(source)) this.agentManager.sideQuestions.release(source);
+    if (!this.sideQuestionSources.delete(source)) return;
+    this.agentManager.sideQuestions.release(source);
+    const owners = this.pluginQuestionOwners.get(source);
+    if (owners) {
+      for (const owner of owners.values()) this.agentManager.sideQuestions.release(owner);
+      this.pluginQuestionOwners.delete(source);
+    }
   }
 
   clearAgentTimelineSubscription(source: object): void {
@@ -3762,7 +3770,7 @@ export class Session {
       this.dispatchOrchestrationSkillsMessage(msg) ??
       this.dispatchPluginDirectoryMessage(msg) ??
       this.dispatchPluginMessage(msg) ??
-      this.dispatchPluginRpcMessage(msg) ??
+      this.dispatchPluginRpcMessage(msg, source) ??
       this.dispatchHostServiceMessage(msg) ??
       this.dispatchMiscMessage(msg);
     if (promise) await promise;
@@ -3966,18 +3974,48 @@ export class Session {
     return undefined;
   }
 
-  private dispatchPluginRpcMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+  // A caller-scoped plugin uses a fresh socket per RPC. Keep the job on the original
+  // client socket, isolated from direct calls, other accounts and other plugin instances.
+  private pluginCallerForSource(source?: object): PluginRpcCaller {
+    const caller = this.getPluginRpcCaller?.();
+    if (!caller) throw new Error("Missing plugin RPC caller identity");
+    if (!source) return caller;
+    const { principalId, accountId, credentialId } = caller.scopedSession;
+    const getSideQuestionOwner = (instanceId: string): object => {
+      if (
+        this.isCleanedUp ||
+        !this.clientSources.has(source) ||
+        !this.authorization.allowsPermission("workspace.write")
+      )
+        throw new Error("Side question caller unavailable");
+      const key = JSON.stringify([principalId, accountId, credentialId, instanceId]);
+      let owners = this.pluginQuestionOwners.get(source);
+      if (!owners) {
+        this.sideQuestionSources.add(source);
+        owners = new Map();
+        this.pluginQuestionOwners.set(source, owners);
+      }
+      const owner = owners.get(key) ?? {};
+      owners.set(key, owner);
+      return owner;
+    };
+    return { ...caller, scopedSession: { ...caller.scopedSession, getSideQuestionOwner } };
+  }
+
+  private dispatchPluginRpcMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
     if (msg.type === "plugin.rpc.invoke.request") {
       if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
-      const caller = this.getPluginRpcCaller?.();
-      if (!caller) throw new Error("Missing plugin RPC caller identity");
+      const caller = this.pluginCallerForSource(source);
       return this.pluginRuntime
         .invokePluginRpc(msg.pluginId, msg.method, msg.input, caller)
         .then(({ output, requiredPermissions }) =>
           this.replyPluginRpc(msg, output, requiredPermissions),
         );
     }
-    if (msg.type === "plugin.rpc.subscribe.request") return this.subscribePluginRpc(msg);
+    if (msg.type === "plugin.rpc.subscribe.request") return this.subscribePluginRpc(msg, source);
     return undefined;
   }
 
@@ -4014,10 +4052,10 @@ export class Session {
 
   private async subscribePluginRpc(
     request: Extract<SessionInboundMessage, { type: "plugin.rpc.subscribe.request" }>,
+    source?: object,
   ): Promise<void> {
     if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
-    const caller = this.getPluginRpcCaller?.();
-    if (!caller) throw new Error("Missing plugin RPC caller identity");
+    const caller = this.pluginCallerForSource(source);
     const subscription = this.pluginRuntime.subscribePluginRpc(
       request.pluginId,
       request.method,
@@ -6939,9 +6977,11 @@ export class Session {
     msg: Extract<SessionInboundMessage, { type: `agent.side_question.${string}` }>,
     source?: object,
   ): Promise<void> {
-    const owner = source ?? this;
     const { agentId, requestId } = msg;
     try {
+      const pluginOwner =
+        source instanceof PluginSessionSocket ? source.getSideQuestionOwner?.() : undefined;
+      const owner = pluginOwner ?? source ?? this;
       if (msg.type === "agent.side_question.start.request") {
         const jobId = this.agentManager.startSideQuestion(
           agentId,
@@ -6949,7 +6989,7 @@ export class Session {
           msg.question,
           msg.history ?? [],
         );
-        this.sideQuestionSources.add(owner);
+        if (!pluginOwner) this.sideQuestionSources.add(owner);
         this.emitForSource(
           { type: "agent.side_question.start.response", payload: { requestId, jobId } },
           source,

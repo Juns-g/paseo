@@ -139,6 +139,8 @@ export class PluginAccessDeniedError extends Error {
 }
 
 export interface PluginScopedSessionIdentity {
+  /** In-process only. Scoped sockets expire after each call, while side questions span calls. */
+  getSideQuestionOwner?: (pluginInstanceId: string) => object;
   principalId: string;
   accountId?: string;
   accountLabel?: string;
@@ -2025,7 +2027,12 @@ export class PluginRuntime {
     if (scope.attaching) {
       return;
     }
-    const socket = new PluginSessionSocket(child, callScopeId);
+    const getOwner = scope.caller.getSideQuestionOwner;
+    const socket = new PluginSessionSocket(
+      child,
+      callScopeId,
+      getOwner ? () => getOwner(loaded.instanceId) : undefined,
+    );
     scope.attaching = sessionHost
       .attachPluginScopedSocket(pluginId, scope.caller, socket)
       .then(

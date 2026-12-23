@@ -28,6 +28,7 @@ export class PluginSessionSocket {
   constructor(
     private readonly child: PluginProcessSender,
     private readonly callScopeId?: string,
+    readonly getSideQuestionOwner?: () => object,
   ) {}
 
   send(data: string | Uint8Array | ArrayBuffer, callback?: (error?: Error) => void): void {

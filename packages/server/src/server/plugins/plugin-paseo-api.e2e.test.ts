@@ -213,6 +213,21 @@ export default function contribute(server: PluginServerContext) {
     });
     const agentId = Reflect.get(created, "agentId");
     const jobId = await client.invokePluginRpc("paseo-api", "side", { agentId });
+    if (typeof agentId !== "string" || typeof jobId !== "string")
+      throw new Error("Invalid side question");
+    await expect(client.readSideQuestion(agentId, jobId)).rejects.toThrow("Unknown side question");
+    const other = new DaemonClient({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+      appVersion: "0.4.0",
+    });
+    try {
+      await other.connect();
+      await expect(
+        other.invokePluginRpc("paseo-api", "side", { agentId, jobId, cancel: true }),
+      ).rejects.toThrow("Unknown side question");
+    } finally {
+      await other.close();
+    }
     await expect(client.invokePluginRpc("paseo-api", "side", { agentId, jobId })).resolves.toBe(
       "running",
     );
