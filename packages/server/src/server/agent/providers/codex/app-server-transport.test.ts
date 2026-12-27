@@ -18,9 +18,10 @@ describe("Codex app-server transport", () => {
         [
           "-e",
           [
+            "const out = process.stdout;",
             'process.on("message", () => process.exit(86));',
             'require("node:fs").closeSync(0);',
-            'process.stdout.write("ready");',
+            'out.write("ready");',
           ].join("\n"),
         ],
         { stdio: ["pipe", "pipe", "pipe", "ipc"] },

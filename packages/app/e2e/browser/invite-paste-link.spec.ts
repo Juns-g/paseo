@@ -1,6 +1,7 @@
 import { expect } from "@playwright/test";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { test } from "../support/fixtures";
+import { enableAccessControl, expectAccessControl } from "../support/helpers/access-control";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import {
   cancelHostConfirmation,
@@ -10,20 +11,31 @@ import {
   reopenPairingLinkWithSavedHosts,
   replaceLogin,
 } from "../support/helpers/host-confirmation";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { expectPairingSheetClosed } from "../support/helpers/opened-link";
 import { renameHostFromSettings } from "../support/helpers/hosts";
-import { expectPendingInviteFor } from "../support/helpers/pair-device";
+import { expectInviteSomeoneHidden, expectPendingInviteFor } from "../support/helpers/pair-device";
 import {
   confirmNewRouteToHost,
   createInviteLinkFor,
   createOwnDeviceInviteLink,
+  expectDeviceSignedIn,
   expectHostPageAccount,
+  expectInviteJoined,
+  expectInviteNoLongerActive,
   expectInviteRefused,
   expectPastedLinkAccepted,
   expectSignedInAs,
+  expectSignedInByPassword,
+  joinFromAnotherBrowser,
   listPendingInvitees,
   openHostDevices,
   openPasteLink,
+  revokeInviteFor,
+  showAnotherInvite,
+  showConnectAnotherDevice,
+  showInviteFor,
+  showNextInviteFor,
   submitPastedLink,
 } from "../support/helpers/paste-invite";
 import { startRelayHost } from "../support/helpers/relay-host";
@@ -55,7 +67,10 @@ test("an already paired device switches accounts by pasting invite links", async
       await openSettings(page);
       await addDirectHostFromSettings(page, address);
       await openHostDevices(page, daemon);
-      await expectSignedInAs(page, "Owner");
+      await expectSignedInByPassword(page);
+      await expectAccessControl(page, "off");
+      await expectInviteSomeoneHidden(page);
+      await enableAccessControl(page);
       demoLink = await createInviteLinkFor(page, "demo");
       reviewerLink = await createInviteLinkFor(page, "reviewer");
       await expectHostPageAccount(page, daemon, { name: "Owner", role: "Owner" });
@@ -89,11 +104,8 @@ test("an already paired device switches accounts by pasting invite links", async
       await removeCurrentHostFromSettings(page);
       await addDirectHostFromSettings(page, address);
       await openHostDevices(page, daemon);
-      await expectSignedInAs(page, "Owner");
-      // The key this browser used before it switched accounts was given up, not left behind.
-      await expect(
-        page.getByTestId("devices-your-account-card").locator('[data-testid^="devices-device-"]'),
-      ).toHaveCount(1);
+      // Neither password sign-in saved this browser under the owner.
+      await expectSignedInByPassword(page);
     });
   } finally {
     await host.close();
@@ -118,6 +130,7 @@ test("an opened invite link asks before it replaces a saved login", async ({ pag
       await expectPastedLinkAccepted(page);
       await openHostDevices(page, daemon);
       await expectSignedInAs(page, "Owner");
+      await enableAccessControl(page);
       demoLink = onAppUnderTest(await createInviteLinkFor(page, "demo"));
       await openClientHostSettings(page, daemon.serverId);
       await renameHostFromSettings(page, SAVED_LABEL);
@@ -145,6 +158,54 @@ test("an opened invite link asks before it replaces a saved login", async ({ pag
       await expectSignedInAs(page, "demo");
     });
   } finally {
+    await host.close();
+  }
+});
+
+test("the open invite sheet says what became of the invite", async ({ browser, page }) => {
+  const host = await startSharedHost("invite-live-status");
+  const { daemon, address } = host;
+  const ownerConnection = await installDaemonWebSocketGate(page, { port: daemon.port });
+  const secondDevice = await browser.newContext();
+  const invitee = await browser.newContext();
+
+  try {
+    await test.step("a password-only owner connects another device straight from QR", async () => {
+      await gotoAppShell(page);
+      await openSettings(page);
+      await addDirectHostFromSettings(page, address);
+      await openHostDevices(page, daemon);
+      await expectSignedInByPassword(page);
+      const ownDeviceLink = await showConnectAnotherDevice(page);
+      await joinFromAnotherBrowser(secondDevice, page, ownDeviceLink);
+      await expectDeviceSignedIn(page);
+      await page.getByRole("button", { name: "Done", exact: true }).click();
+    });
+
+    await test.step("the owner invites demo as Collaborator and someone else redeems it", async () => {
+      await enableAccessControl(page);
+      const link = await showInviteFor(page, "demo", "collaborator");
+      await joinFromAnotherBrowser(invitee, page, link);
+      await expectInviteJoined(page, "demo");
+    });
+
+    await test.step("an invite revoked elsewhere stops being offered", async () => {
+      await showNextInviteFor(page, "reviewer");
+      await revokeInviteFor(daemon, "reviewer");
+      await expectInviteNoLongerActive(page);
+    });
+
+    await test.step("a revoke missed while disconnected shows on reconnect", async () => {
+      await showAnotherInvite(page, "reviewer");
+      await ownerConnection.drop();
+      await ownerConnection.waitForBlockedConnection();
+      await revokeInviteFor(daemon, "reviewer");
+      ownerConnection.restore();
+      await expectInviteNoLongerActive(page);
+    });
+  } finally {
+    await secondDevice.close();
+    await invitee.close();
     await host.close();
   }
 });
