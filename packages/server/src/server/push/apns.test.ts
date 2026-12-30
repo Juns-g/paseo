@@ -4,6 +4,7 @@ import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import path from "node:path";
 import pino from "pino";
 import { describe, expect, test } from "vitest";
+import { OWNER_PUSH_AUTH as auth } from "../test-utils/recording-push-notifications.js";
 
 import {
   ApnsJwtCache,
@@ -220,10 +221,14 @@ describe("push notifications with APNs tokens", () => {
       },
     });
 
-    push.renew(SANDBOX_TOKEN);
-    push.renew("apns:sandbox:nothex");
-    push.renew("ExponentPushToken[expo]");
-    await push.send({ title: "t", body: "b" }, { kind: "agent", reason: "permission" });
+    push.renew({ token: SANDBOX_TOKEN, auth });
+    push.renew({ token: "apns:sandbox:nothex", auth });
+    push.renew({ token: "ExponentPushToken[expo]", auth });
+    await push.send(
+      push.registrations(),
+      { title: "t", body: "b" },
+      { kind: "agent", reason: "permission" },
+    );
 
     const canonical = `apns:sandbox:${DEVICE_TOKEN.toLowerCase()}`;
     expect(deliveries).toEqual([
@@ -239,7 +244,7 @@ describe("push notifications with APNs tokens", () => {
     ).toEqual([canonical, "ExponentPushToken[expo]"]);
 
     push.revoke(SANDBOX_TOKEN);
-    await push.send({ title: "t", body: "b" });
+    await push.send(push.registrations(), { title: "t", body: "b" });
     expect(deliveries[1]).toEqual({ tokens: ["ExponentPushToken[expo]"], kind: undefined });
   });
 
@@ -258,9 +263,9 @@ describe("push notifications with APNs tokens", () => {
         filePath: path.join(home, "push-tokens.json"),
         apns: null,
       });
-      push.renew(SANDBOX_TOKEN);
-      push.renew("ExponentPushToken[expo]");
-      await push.send({ title: "t", body: "b" });
+      push.renew({ token: SANDBOX_TOKEN, auth });
+      push.renew({ token: "ExponentPushToken[expo]", auth });
+      await push.send(push.registrations(), { title: "t", body: "b" });
 
       expect(expoBodies).toEqual([[expect.objectContaining({ to: "ExponentPushToken[expo]" })]]);
     } finally {

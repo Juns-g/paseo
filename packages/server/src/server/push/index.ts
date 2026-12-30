@@ -4,7 +4,6 @@ import {
   shouldDeliverNotification,
   type NotificationKind,
   type NotificationPreferences,
-  type NotificationPreferencesInput,
 } from "@getpaseo/protocol/notification-preferences";
 
 import {
@@ -24,9 +23,11 @@ import {
 } from "./live-activity.js";
 import { PushService, type PushPayload } from "./push-service.js";
 import { redactPushPayload } from "./redact.js";
-import { PushTokenStore } from "./token-store.js";
+import type { PushSubscriptionAuth } from "./subscription-auth.js";
+import { PushChangeNotSavedError, PushTokenStore, type PushTokenRenewal } from "./token-store.js";
 
-export type { PushPayload };
+export { PushChangeNotSavedError };
+export type { PushPayload, PushSubscriptionAuth, PushTokenRenewal };
 export type { ApnsConfig } from "./apns.js";
 
 const PUSH_TOKEN_LEASE_MS = 48 * 60 * 60 * 1000;
@@ -50,20 +51,51 @@ const LEGACY_PUSH_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   },
 };
 
-export interface PushNotifications {
-  renew(token: string, preferences?: NotificationPreferencesInput): void;
-  revoke(token: string): void;
-  send(payload: PushPayload, kind?: NotificationKind): Promise<void>;
+/** A registered phone and the login that registered it. */
+export interface PushRegistration {
+  readonly token: string;
+  /** Null for a token stored by a daemon that did not record who registered it. */
+  readonly auth: PushSubscriptionAuth | null;
+  /**
+   * Identifies this registration among all of them. Another login on the token, or a change to
+   * `auth`, makes it a new one. Lasts as long as the process.
+   */
+  readonly revision: number;
 }
 
-export type PushNotificationSender = Pick<PushNotifications, "send">;
+/**
+ * Stores push tokens and delivers to them. It records each token's `auth` but never judges it: the
+ * caller names the recipients of every push.
+ */
+export interface PushNotifications {
+  /** Registers a token or extends its lease. The token belongs to the last login that did so. */
+  renew(renewal: PushTokenRenewal): void;
+  revoke(token: string): void;
+  registrations(): readonly PushRegistration[];
+  /** Throws `PushChangeNotSavedError` when it holds only until a restart. */
+  revokeWhere(matches: (auth: PushSubscriptionAuth | null) => boolean): void;
+  /** Holds like `revokeWhere`. */
+  updateAuth(update: (auth: PushSubscriptionAuth) => PushSubscriptionAuth): void;
+  /**
+   * Delivers to `recipients`, as `registrations()` returned them. One that was revoked, or whose
+   * `auth` changed since, is skipped: the caller's decision was about a login that no longer holds.
+   */
+  send(
+    recipients: readonly PushRegistration[],
+    payload: PushPayload,
+    kind?: NotificationKind,
+  ): Promise<void>;
+}
 
 export interface DaemonPushNotifications extends PushNotifications {
   /**
-   * Sends one Live Activity update or end to every `apns-la:` token registered for
+   * Sends one Live Activity update or end to the authorized `apns-la:` tokens registered for
    * `update.activityId`. An end also revokes those tokens: the activity is over.
    */
-  sendLiveActivity(update: LiveActivityUpdate): Promise<void>;
+  sendLiveActivity(
+    recipients: readonly PushRegistration[],
+    update: LiveActivityUpdate,
+  ): Promise<void>;
 }
 
 export function createPushNotifications(options: {
@@ -111,22 +143,36 @@ export function createPushNotifications(options: {
   const deliver = options.deliver ?? deliverByTransport;
 
   return {
-    renew(token, preferences) {
-      const normalized = normalizePushToken(token);
+    renew(renewal) {
+      const normalized = normalizePushToken(renewal.token);
       if (normalized === null) {
         options.logger.warn("Ignoring malformed APNs or Live Activity push token");
         return;
       }
-      store.renewToken(normalized, preferences);
+      store.renewToken({ ...renewal, token: normalized });
     },
     revoke(token) {
       store.revokeToken(normalizePushToken(token) ?? token);
     },
-    async send(payload, kind) {
-      // Live Activity tokens only take Live Activity pushes.
-      const subscriptions = store
-        .getActiveSubscriptions()
-        .filter((entry) => !isLiveActivityToken(entry.token));
+    registrations() {
+      return store.getActiveSubscriptions().map(({ token, auth, revision }) => ({
+        token,
+        auth,
+        revision,
+      }));
+    },
+    revokeWhere(matches) {
+      store.revokeWhere(matches);
+    },
+    updateAuth(update) {
+      store.updateAuth(update);
+    },
+    async send(recipients, payload, kind) {
+      const revisions = new Map(recipients.map(({ token, revision }) => [token, revision]));
+      const active = store.getActiveSubscriptions();
+      const subscriptions = active.filter(
+        ({ token, revision }) => revisions.get(token) === revision && !isLiveActivityToken(token),
+      );
       const fullTokens: string[] = [];
       const redactedTokens: string[] = [];
       for (const entry of subscriptions) {
@@ -147,7 +193,8 @@ export function createPushNotifications(options: {
           tokenCount: fullTokens.length + redactedTokens.length,
           fullTokenCount: fullTokens.length,
           redactedTokenCount: redactedTokens.length,
-          activeTokenCount: subscriptions.length,
+          recipientCount: recipients.length,
+          activeTokenCount: active.length,
           kind,
         },
         "Sending push notification",
@@ -161,9 +208,11 @@ export function createPushNotifications(options: {
       }
       await Promise.all(deliveries);
     },
-    async sendLiveActivity(update) {
-      const targets = store.getActiveSubscriptions().flatMap(({ token, preferences }) => {
-        const parsed = isLiveActivityToken(token) ? parseLiveActivityToken(token) : null;
+    async sendLiveActivity(recipients, update) {
+      const revisions = new Map(recipients.map(({ token, revision }) => [token, revision]));
+      const targets = store.getActiveSubscriptions().flatMap(({ token, revision, preferences }) => {
+        if (revisions.get(token) !== revision) return [];
+        const parsed = parseLiveActivityToken(token);
         return parsed?.activityId === update.activityId
           ? [{ token, target: parsed, hidePreviews: preferences?.hidePreviews }]
           : [];
@@ -195,22 +244,26 @@ export function createPushNotifications(options: {
         ),
       );
       if (update.event === "end") {
-        for (const { token } of targets) store.revokeToken(token);
+        const current = new Map(
+          store.getActiveSubscriptions().map(({ token, revision }) => [token, revision]),
+        );
+        for (const { token } of targets) {
+          if (current.get(token) === revisions.get(token)) store.revokeToken(token);
+        }
       }
     },
   };
 }
 
 /**
- * Canonical stored form; `null` for an `apns:` or `apns-la:` token that does not parse. Expo tokens
- * pass through.
+ * Canonical stored form; `null` for an `apns:` or `apns-la:` token that does not parse.
  */
-function normalizePushToken(token: string): string | null {
+export function normalizePushToken(token: string): string | null {
   if (isLiveActivityToken(token)) {
     const parsed = parseLiveActivityToken(token);
     return parsed ? formatLiveActivityToken(parsed) : null;
   }
-  if (!isApnsToken(token)) return token;
+  if (!isApnsToken(token)) return token.trim();
   const parsed = parseApnsToken(token);
   return parsed ? formatApnsToken(parsed) : null;
 }

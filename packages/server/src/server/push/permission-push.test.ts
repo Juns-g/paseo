@@ -7,6 +7,7 @@ import { describe, expect, test } from "vitest";
 import { DEFAULT_NOTIFICATION_PREFERENCES } from "@getpaseo/protocol/notification-preferences";
 
 import type { AgentPermissionRequest } from "../agent/agent-sdk-types.js";
+import { OWNER_PUSH_AUTH as auth } from "../test-utils/recording-push-notifications.js";
 import { ApnsService, buildApnsPayload, type ApnsRequest } from "./apns.js";
 import { createPushNotifications } from "./index.js";
 import { buildAgentPushExtras, buildPermissionPushContent } from "./permission-push.js";
@@ -219,12 +220,14 @@ describe("actionable permission pushes", () => {
     });
     const fullToken = "ab".repeat(32);
     const privateToken = "cd".repeat(32);
-    push.renew(`apns:sandbox:${fullToken}`);
-    push.renew(`apns:sandbox:${privateToken}`, {
-      ...DEFAULT_NOTIFICATION_PREFERENCES,
-      hidePreviews: true,
+    push.renew({ token: `apns:sandbox:${fullToken}`, auth });
+    push.renew({
+      token: `apns:sandbox:${privateToken}`,
+      auth,
+      preferences: { ...DEFAULT_NOTIFICATION_PREFERENCES, hidePreviews: true },
     });
     await push.send(
+      push.registrations(),
       {
         title: "Agent needs permission",
         body: "Choose a database",
@@ -303,9 +306,10 @@ describe("without APNs configuration", () => {
         filePath: path.join(home, "push-tokens.json"),
         apns: null,
       });
-      push.renew(`apns:sandbox:${"ab".repeat(32)}`);
-      push.renew("ExponentPushToken[expo]");
+      push.renew({ token: `apns:sandbox:${"ab".repeat(32)}`, auth });
+      push.renew({ token: "ExponentPushToken[expo]", auth });
       await push.send(
+        push.registrations(),
         {
           title: "Agent needs permission",
           body: "Run ls",

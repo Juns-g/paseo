@@ -4,6 +4,7 @@ import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import path from "node:path";
 import pino from "pino";
 import { describe, expect, test } from "vitest";
+import { OWNER_PUSH_AUTH as auth } from "../test-utils/recording-push-notifications.js";
 
 import type { ApnsRequest } from "./apns.js";
 import { createPushNotifications } from "./index.js";
@@ -326,20 +327,20 @@ describe("push notifications with Live Activity tokens", () => {
   test("Live Activity tokens get liveactivity pushes only, and an end revokes them", async () => {
     const { push, requests, alertDeliveries, storedTokens } = setup();
     const canonical = `apns-la:sandbox:${AGENT_ID}:${HEX}`;
-    push.renew(LA_TOKEN);
-    push.renew(`apns-la:sandbox:other-agent:${"cd".repeat(32)}`);
-    push.renew(`apns:sandbox:${"ef".repeat(32)}`);
-    push.renew("apns-la:sandbox:bad");
+    push.renew({ token: LA_TOKEN, auth });
+    push.renew({ token: `apns-la:sandbox:other-agent:${"cd".repeat(32)}`, auth });
+    push.renew({ token: `apns:sandbox:${"ef".repeat(32)}`, auth });
+    push.renew({ token: "apns-la:sandbox:bad", auth });
     expect(storedTokens()).toEqual([
       canonical,
       `apns-la:sandbox:other-agent:${"cd".repeat(32)}`,
       `apns:sandbox:${"ef".repeat(32)}`,
     ]);
 
-    await push.send({ title: "Agent finished", body: "Done" });
+    await push.send(push.registrations(), { title: "Agent finished", body: "Done" });
     expect(alertDeliveries).toEqual([[`apns:sandbox:${"ef".repeat(32)}`]]);
 
-    await push.sendLiveActivity(update("update"));
+    await push.sendLiveActivity(push.registrations(), update("update"));
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({
       origin: "https://api.sandbox.push.apple.com",
@@ -352,19 +353,32 @@ describe("push notifications with Live Activity tokens", () => {
     });
     expect(JSON.parse(requests[0]!.body).aps.event).toBe("update");
 
-    await push.sendLiveActivity(update("end"));
+    await push.sendLiveActivity(push.registrations(), update("end"));
     expect(requests).toHaveLength(2);
     expect(storedTokens()).not.toContain(canonical);
 
-    await push.sendLiveActivity(update("update"));
+    await push.sendLiveActivity(push.registrations(), update("update"));
     expect(requests).toHaveLength(2);
   });
 
   test("APNs Unregistered revokes the Live Activity token", async () => {
     const { push, storedTokens } = setup(410);
-    push.renew(LA_TOKEN);
-    await push.sendLiveActivity(update("update"));
+    push.renew({ token: LA_TOKEN, auth });
+    await push.sendLiveActivity(push.registrations(), update("update"));
     expect(storedTokens()).toEqual([]);
+  });
+
+  test("does not send to a token taken over after authorization", async () => {
+    const { push, requests } = setup();
+    push.renew({ token: LA_TOKEN, auth });
+    const allowed = push.registrations();
+    push.renew({ token: LA_TOKEN, auth: { ...auth, sessionId: "new-session" } });
+
+    await push.sendLiveActivity(allowed, update("update"));
+    expect(requests).toEqual([]);
+
+    await push.sendLiveActivity(push.registrations(), update("update"));
+    expect(requests).toHaveLength(1);
   });
 
   test.each(["update", "end"] as const)(
@@ -372,8 +386,12 @@ describe("push notifications with Live Activity tokens", () => {
     async (event) => {
       const { push, requests } = setup();
       const privateHex = "cd".repeat(32);
-      push.renew(LA_TOKEN, { hidePreviews: false });
-      push.renew(`apns-la:sandbox:${AGENT_ID}:${privateHex}`, { hidePreviews: true });
+      push.renew({ token: LA_TOKEN, auth, preferences: { hidePreviews: false } });
+      push.renew({
+        token: `apns-la:sandbox:${AGENT_ID}:${privateHex}`,
+        auth,
+        preferences: { hidePreviews: true },
+      });
       const state = {
         ...update(event).contentState,
         status: event === "end" ? ("error" as const) : ("waiting" as const),
@@ -381,7 +399,7 @@ describe("push notifications with Live Activity tokens", () => {
         detail: "Pending approval for the checkout",
       };
 
-      await push.sendLiveActivity({ ...update(event), contentState: state });
+      await push.sendLiveActivity(push.registrations(), { ...update(event), contentState: state });
 
       const aps = { event, timestamp: 1, ...(event === "end" ? { "dismissal-date": 901 } : {}) };
       expect(
